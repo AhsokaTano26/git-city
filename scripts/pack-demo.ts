@@ -2,6 +2,7 @@
 import { brotliCompressSync, constants } from 'node:zlib'
 import { writeFile } from 'node:fs/promises'
 import { readBlobs, readHistory, applyChange } from '../server/git.ts'
+import type { Classification } from '../server/git.ts'
 import type { Archive } from '../server/demo.ts'
 
 const path = process.argv[2]
@@ -9,7 +10,7 @@ if (!path) throw new Error('Usage: npm run demo:pack -- /path/to/Chart.js')
 const data: Archive = { branches: {}, groups: [] }
 const byPath = new Map<string, string[]>()
 const seen = new Set<string>()
-const generated = new Map<string, boolean>()
+const generated: Classification = new Map()
 // Pin the source objects so a later upstream push cannot change the tour or the tests.
 const heads = {
   master: '66e2ac84bcaa228c17adf8f797021012e63faec6',
@@ -23,6 +24,7 @@ for (const [branch, head] of Object.entries(heads)) {
   for (const change of history) {
     // The counts for the whole clone do not describe this source-only archive.
     delete change.excludedGenerated
+    delete change.omissions
     change.updates = change.updates.filter(([name]) => name === 'Chart.js' || name.startsWith('src/'))
     applyChange(tree, change)
     const next = new Map(tree)

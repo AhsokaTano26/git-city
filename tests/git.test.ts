@@ -222,6 +222,66 @@ test('physical lines include blank lines and the unterminated last line', () => 
   assert.deepEqual(['', '\n', 'a\nb', 'a\r\n\r\n', 'a\n\nx\n'].map(lineCount), [0, 1, 2, 2, 3])
 })
 
+test('only readable source lifetimes produce changes, histories and demolition links', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'git-city-visible-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (...args: string[]) =>
+    execFileSync('git', [
+      '-C',
+      root,
+      '-c',
+      'user.name=City Test',
+      '-c',
+      'user.email=dev@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      '-c',
+      'core.hooksPath=/dev/null',
+      ...args,
+    ])
+  git('init', '-qb', 'main')
+  const save = (value: string | null) => {
+    const path = join(root, 'query.sql')
+    if (value === null) rmSync(path)
+    else writeFileSync(path, value)
+    git('add', '-A')
+    git('commit', '-qm', 'change')
+  }
+  writeFileSync(join(root, 'logo.png'), 'image')
+  writeFileSync(join(root, 'gateway.thrift'), 'service Gateway {}')
+  writeFileSync(join(root, 'x.js'), '\0file')
+  save('a'.repeat(MAX_BYTES + 1))
+  save('select 42')
+  save('b\0c')
+  save('a'.repeat(MAX_BYTES))
+  save('a'.repeat(MAX_BYTES + 1))
+  save(null)
+  const city = await City.open(await localProject(root))
+  assert.deepEqual(
+    city.revision.commits.map((c) => [c.added, c.edited, c.removed]),
+    [
+      [1, 0, 0],
+      [1, 0, 0],
+      [0, 0, 1],
+      [1, 0, 0],
+      [0, 0, 1],
+      [0, 0, 0],
+    ],
+  )
+  assert.deepEqual((await city.frame(0)).omissions, { unsupported: 1, oversized: 1, binary: 1 })
+  assert.deepEqual((await city.frame(2)).omissions, { unsupported: 1, oversized: 0, binary: 2 })
+  assert.equal((await city.frame(5)).skipped, 1)
+  assert.equal((await city.frame(0)).files[0].language, 'Thrift')
+  assert.deepEqual(
+    city.fileHistory('query.sql').map((x) => x.kind),
+    ['add', 'remove', 'add', 'remove'],
+  )
+  assert.deepEqual(city.fileHistory('x.js'), [])
+  for (const { index, kind } of city.fileHistory('query.sql')) {
+    assert.ok((await city.source(kind === 'remove' ? index - 1 : index, 'query.sql')).content)
+  }
+})
+
 test('offline release contains the original historical blobs and all three timelines', async () => {
   const demo = await demoProject()
   for (const [branch, count, last] of [

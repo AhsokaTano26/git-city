@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react'
 import hljs from 'highlight.js/lib/common'
+import thrift from 'highlight.js/lib/languages/thrift'
+import protobuf from 'highlight.js/lib/languages/protobuf'
 import type { DocumentContent, SourceFile } from '../../shared/model.ts'
 import { base, folder } from '../../shared/model.ts'
 import { date, post } from '../client.ts'
@@ -28,6 +30,9 @@ import { floorAt } from '../city/floors.ts'
 import { groundHeight } from '../city/layout.ts'
 import type { Engine } from '../city/engine.ts'
 import './reader.css'
+
+hljs.registerLanguage('thrift', thrift)
+hljs.registerLanguage('protobuf', protobuf)
 
 const names: Record<string, string> = {
   'C++': 'cpp',

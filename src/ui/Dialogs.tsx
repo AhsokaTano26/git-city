@@ -446,9 +446,11 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
           {frame.excludedGenerated > 0
             ? '当前版本已排除 ' + frame.excludedGenerated.toLocaleString() + ' 个自动生成的文件。'
             : '自动生成的文件不计入城市统计。'}
-          {frame.skipped > 0
-            ? '另有 ' + frame.skipped.toLocaleString() + ' 个文件是二进制文件或超过 1 MiB，已跳过。'
-            : ''}
+          {!!frame.omissions?.binary && `跳过 ${frame.omissions.binary.toLocaleString()} 个二进制文件。`}
+          {!!frame.omissions?.oversized &&
+            `跳过 ${frame.omissions.oversized.toLocaleString()} 个超过 1 MiB 的文件。`}
+          {!!frame.omissions?.unsupported &&
+            `另有 ${frame.omissions.unsupported.toLocaleString()} 个文件不在支持的源码类型内。`}
         </p>
         {revision.demo && (
           <p>

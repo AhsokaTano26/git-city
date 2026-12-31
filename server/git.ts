@@ -2,14 +2,15 @@ import { spawn } from 'node:child_process'
 import { stat, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute } from 'node:path'
-import type { Commit } from '../shared/model.ts'
-import { isCandidate } from './languages.ts'
+import type { Commit, Snapshot } from '../shared/model.ts'
+import { inScope, language } from './languages.ts'
 import { generatedContent, generatedPath } from './generated.ts'
 
 export interface Change {
   meta: Commit
   /** Total omitted paths in this revision, independent of the size of its diff. */
   excludedGenerated?: number
+  omissions?: Snapshot['omissions']
   /** An empty hash removes a file. Both renames and mode changes are handled as tree edits. */
   updates: [string, string][]
 }
@@ -28,6 +29,8 @@ export interface Project {
 
 export class UserError extends Error {}
 export const MAX_BYTES = 1024 * 1024
+type BlobKind = 'visible' | 'generated' | 'binary' | 'oversized'
+export type Classification = Map<string, BlobKind>
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/
 const regular = (mode: string) => mode === '100644' || mode === '100755'
 
@@ -83,7 +86,7 @@ export async function readHistory(
   dir: string,
   head: string,
   scope = '',
-  known = new Map<string, boolean>(),
+  known: Classification = new Map(),
 ): Promise<Change[]> {
   if (!oid.test(head)) throw new UserError('分支指向无效。')
   const raw = await git(dir, [
@@ -103,6 +106,7 @@ export async function readHistory(
     ...(scope ? [':(literal)' + scope + '/'] : []),
   ])
   const history: Change[] = []
+  const unsupported = new Map<Change, number>()
   const unchecked = new Set<string>()
   let offset = 0
   const next = () => {
@@ -127,34 +131,49 @@ export async function readHistory(
       history.push({ meta, updates: [] })
     } else if (token[0] === ':') {
       const path = next()
-      if (!isCandidate(path, scope)) continue
+      if (!inScope(path, scope)) continue
       const [oldMode, newMode, , hash] = token.slice(1).split(' ')
       if (!regular(oldMode) && !regular(newMode)) continue
       const change = history[history.length - 1]
+      if (!language(path)) {
+        const delta = Number(regular(newMode)) - Number(regular(oldMode))
+        if (delta) unsupported.set(change, (unsupported.get(change) ?? 0) + delta)
+        continue
+      }
       const id = regular(newMode) ? hash : ''
       if (id && !generatedPath(path) && !known.has(id)) unchecked.add(id)
       change.updates.push([path, id])
     } else if (token) throw new UserError('Git 日志格式异常，请检查 Git 版本。')
   }
   // Path rules must not taint a blob reused in a handwritten location.
-  for await (const { id, bytes } of sourceBlobs(dir, [...unchecked], 'headers')) {
-    known.set(id, generatedContent(bytes.toString('utf8', 0, 8192)))
+  for await (const { id, bytes } of sourceBlobs(dir, [...unchecked], 'headers', known)) {
+    known.set(id, generatedContent(bytes.toString('utf8', 0, 8192)) ? 'generated' : 'visible')
   }
-  return visibleHistory(history.reverse(), known)
+  return visibleHistory(history.reverse(), known, unsupported)
 }
 
 // Replay the *visible* tree before building checkpoints and commit statistics.
 // A path may alternate between handwritten and generated during its lifetime.
-function visibleHistory(history: Change[], generated: Map<string, boolean>) {
+function visibleHistory(history: Change[], kinds: Classification, unsupported: Map<Change, number>) {
   const visible = new Set<string>()
-  const hidden = new Set<string>()
+  const hidden = new Map<string, Exclude<BlobKind, 'visible'>>()
+  const totals = { generated: 0, binary: 0, oversized: 0, unsupported: 0 }
   for (const change of history) {
+    totals.unsupported += unsupported.get(change) ?? 0
     const updates: Change['updates'] = []
     for (const [path, id] of change.updates) {
-      const excluded = id && (generatedPath(path) || generated.get(id))
-      if (excluded) hidden.add(path)
-      else hidden.delete(path)
-      if (id && !excluded) {
+      const previous = hidden.get(path)
+      if (previous) {
+        totals[previous]--
+        hidden.delete(path)
+      }
+      const kind = !id ? null : generatedPath(path) ? 'generated' : kinds.get(id)
+      if (kind === undefined) throw new UserError('无法确认源码对象的类型，请检查本地历史是否完整。')
+      if (kind && kind !== 'visible') {
+        totals[kind]++
+        hidden.set(path, kind)
+      }
+      if (kind === 'visible') {
         if (visible.has(path)) change.meta.edited++
         else change.meta.added++
         visible.add(path)
@@ -165,14 +184,15 @@ function visibleHistory(history: Change[], generated: Map<string, boolean>) {
       }
     }
     change.updates = updates
-    change.excludedGenerated = hidden.size
+    change.excludedGenerated = totals.generated
+    change.omissions = { binary: totals.binary, oversized: totals.oversized, unsupported: totals.unsupported }
   }
   return history
 }
 
 // Git sends complete blobs. Keep historical reads in bounded batches and only
 // decode a small prefix for classification, even when a branch spans many GiB.
-async function* sourceBlobs(dir: string, ids: string[], mode: 'headers' | 'source') {
+async function* sourceBlobs(dir: string, ids: string[], mode: 'headers' | 'source', known?: Classification) {
   if (!ids.length) return
   if (ids.some((id) => !oid.test(id))) throw new Error('Invalid object id')
   const sizes = (
@@ -186,7 +206,11 @@ async function* sourceBlobs(dir: string, ids: string[], mode: 'headers' | 'sourc
     batchBytes = 0
   ids.forEach((id, index) => {
     const [type, size] = sizes[index].split(' ')
-    if (type !== 'blob' || Number(size) > MAX_BYTES) return
+    if (type !== 'blob') throw new UserError('本地缺少部分 Git 对象。')
+    if (Number(size) > MAX_BYTES) {
+      known?.set(id, 'oversized')
+      return
+    }
     total += Number(size)
     if (!batches.length || batchBytes + Number(size) > 8 * MAX_BYTES || batches.at(-1)!.length >= 4096) {
       batches.push([])
@@ -205,7 +229,8 @@ async function* sourceBlobs(dir: string, ids: string[], mode: 'headers' | 'sourc
       const [hash, type, size] = buf.toString('ascii', offset, end).split(' ')
       if (hash !== id || type !== 'blob') throw new UserError('本地缺少部分 Git 对象。')
       const bytes = buf.subarray(end + 1, end + 1 + Number(size))
-      if (!bytes.includes(0)) yield { id, bytes }
+      if (bytes.includes(0)) known?.set(id, 'binary')
+      else yield { id, bytes }
       offset = end + 2 + Number(size)
     }
   }
@@ -259,7 +284,7 @@ export async function localProject(path: string, folder = ''): Promise<Project> 
   }
   if (!branches.size) throw new UserError('这个仓库还没有提交，请在首次提交后再打开。')
   const shallow = (await git(root, ['rev-parse', '--is-shallow-repository'])).toString().trim() === 'true'
-  const generated = new Map<string, boolean>()
+  const generated: Classification = new Map()
   return {
     name: basename(root).replace(/\.git$/, ''),
     current: current || [...branches.keys()][0],

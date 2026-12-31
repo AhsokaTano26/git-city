@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { OpenOptions, Revision, Snapshot } from '../shared/model.ts'
+import { boundedSet } from '../shared/cache.ts'
 
 export interface View {
   revision: Revision
@@ -91,8 +92,7 @@ export function useRepository() {
     post<Snapshot>('frame', { session: revision.session, index: goal }, ctrl.signal)
       .then((data) => {
         if (ctrl.signal.aborted || cache !== frames.current) return
-        if (cache.size >= (data.files.length < 300 ? 28 : 5)) cache.delete(cache.keys().next().value!)
-        cache.set(goal, data)
+        boundedSet(cache, goal, data, data.files.length < 300 ? 28 : 5)
         if (newest.current === goal || !cache.has(newest.current)) replace(data)
       })
       .catch((e) => {

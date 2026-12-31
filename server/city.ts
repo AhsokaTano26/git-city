@@ -5,15 +5,11 @@ import { language } from './languages.ts'
 import { connect, parseFile } from './analysis.ts'
 import type { Parsed } from './analysis.ts'
 import { randomUUID } from 'node:crypto'
+import { boundedSet } from '../shared/cache.ts'
 
 interface Analyzed {
   snapshot: Snapshot
   occurrences: Map<string, DocumentContent['occurrences']>
-}
-
-function boundedSet<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
-  if (map.size >= limit) map.delete(map.keys().next().value!)
-  map.set(key, value)
 }
 
 export class City {
@@ -108,7 +104,8 @@ export class City {
         links,
         edits,
         excludedGenerated: change.excludedGenerated ?? 0,
-        skipped: tree.size - files.length,
+        skipped: (change.omissions?.binary ?? 0) + (change.omissions?.oversized ?? 0),
+        omissions: change.omissions,
       },
       occurrences,
     }

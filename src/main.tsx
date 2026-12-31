@@ -364,7 +364,11 @@ function App() {
                 <p>
                   {frame.excludedGenerated > 0 &&
                     '已排除 ' + frame.excludedGenerated.toLocaleString() + ' 个自动生成的文件。'}
-                  {frame.skipped ? '有文件过大或属于二进制文件。' : '试试拖动时间轴，或切换到其他分支。'}
+                  {frame.skipped
+                    ? '有文件过大或属于二进制文件。'
+                    : frame.omissions?.unsupported
+                      ? '这里的文件类型暂未支持。试试其他源码目录。'
+                      : '试试拖动时间轴，或切换到其他分支。'}
                 </p>
                 <button className="minor" onClick={() => show('history')}>
                   查看提交

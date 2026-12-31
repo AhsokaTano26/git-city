@@ -45,6 +45,7 @@ const groups: Record<string, string> = {
   GraphQL: 'graphql gql',
   Assembly: 'asm s',
   Protobuf: 'proto',
+  Thrift: 'thrift',
   Fortran: 'f f90 f95',
   Verilog: 'v sv vhd',
   GDScript: 'gd',
@@ -68,8 +69,12 @@ const skip =
   /(?:^|\/)(?:node_modules|bower_components|dist|coverage|vendor|third_party|\.next|\.nuxt|\.venv|venv|__pycache__|target|\.yarn|out|build|\.git)(?:\/|$)|\.(?:min|bundle)\.[^.]+$/i
 
 export function isCandidate(path: string, scope: string) {
+  return !!language(path) && inScope(path, scope)
+}
+
+export function inScope(path: string, scope: string) {
   if (scope && !path.startsWith(scope + '/')) return false
-  return !!language(path) && !skip.test(scope ? path.slice(scope.length + 1) : path)
+  return !skip.test(scope ? path.slice(scope.length + 1) : path)
 }
 
 export function isSource(path: string, scope: string) {

@@ -51,6 +51,7 @@ export interface Snapshot {
   links: Connection[]
   excludedGenerated: number
   skipped: number
+  omissions?: { binary: number; oversized: number; unsupported: number }
   edits: Edit[]
 }
 

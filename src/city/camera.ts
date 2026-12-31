@@ -581,6 +581,14 @@ export class CameraRig {
       shift = this.shift
       offset = this.offset
     }
+    // The portrait overview alone can be several thousand world units away.
+    // Include the entire island even during a zoom, pan or flight into a doorway.
+    const span = this.plan?.span ?? 0
+    const view = this.plan
+      ? Math.hypot(cam.position.x - this.plan.center.x, cam.position.y, cam.position.z - this.plan.center.z)
+      : 0
+    cam.far = Math.max(5300, view + span * 3 + 400)
+    cam.near = this.walking || this.entering ? 0.09 : Math.max(0.09, this.distance / 2000)
     cam.updateProjectionMatrix()
     cam.projectionMatrix.elements[8] = shift
     cam.projectionMatrix.elements[9] = offset
