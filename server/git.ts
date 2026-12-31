@@ -5,6 +5,7 @@ import { basename, isAbsolute } from 'node:path'
 import type { Commit, Snapshot } from '../shared/model.ts'
 import { inScope, language } from './languages.ts'
 import { generatedContent, generatedPath } from './generated.ts'
+import { manifestReader } from './manifests.ts'
 
 export interface Change {
   meta: Commit
@@ -25,6 +26,7 @@ export interface Project {
   demo: boolean
   history(head: string): Promise<Change[]>
   blobs: BlobReader
+  manifests?: ReturnType<typeof manifestReader>
 }
 
 export class UserError extends Error {}
@@ -245,7 +247,7 @@ export async function readBlobs(dir: string, ids: string[]) {
 export async function localProject(path: string, folder = ''): Promise<Project> {
   if (!path.trim()) throw new UserError('请输入本地仓库路径。')
   const expanded = path.trim().replace(/^~(?=\/)/, homedir())
-  if (!isAbsolute(expanded)) throw new UserError('请填写绝对路径，例如 /Users/me/project。')
+  if (!isAbsolute(expanded)) throw new UserError('请填写绝对路径，或使用 ~/project 这样的路径。')
   const dir = await realpath(expanded).catch(() => '')
   if (!dir || !(await stat(dir)).isDirectory()) throw new UserError('找不到该目录，请检查路径和访问权限。')
   const scope = folder
@@ -293,6 +295,7 @@ export async function localProject(path: string, folder = ''): Promise<Project> 
     scope,
     demo: false,
     history: (head) => readHistory(root, head, scope, generated),
+    manifests: manifestReader(root, git, readBlobs),
     blobs: (ids) => readBlobs(root, ids),
   }
 }

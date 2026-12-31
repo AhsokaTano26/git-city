@@ -372,7 +372,7 @@ export default function Reader({
                     return (
                       <button
                         key={target + (out ? '1' : '0')}
-                        title={target}
+                        title={link.module ? link.module + ' · ' + target : target}
                         onClick={() =>
                           setHistory([
                             ...history,
@@ -391,8 +391,9 @@ export default function Reader({
                             {base(target)}
                           </b>
                           <small>
-                            {folder(target)}
-                            {link.names.length ? ' · ' + link.names.join(', ') : ''}
+                            {link.inferred ? '推测 · ' : ''}
+                            {link.module ? '包 · ' + link.module : folder(target)}
+                            {!link.module && link.names.length ? ' · ' + link.names.join(', ') : ''}
                           </small>
                         </span>
                       </button>

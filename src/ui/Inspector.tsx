@@ -182,13 +182,25 @@ export function Inspector({
           : list.map((l) => {
               const out = l.from === file.path
               const path = out ? l.to : l.from
-              const label = tab === 'call' ? (out ? '调用' : '被调用') : out ? '依赖' : '被依赖'
+              const label =
+                (l.inferred ? '推测' : '') +
+                (tab === 'call'
+                  ? out
+                    ? '调用'
+                    : '被调用'
+                  : out
+                    ? l.module
+                      ? '包依赖'
+                      : '依赖'
+                    : l.module
+                      ? '包被引用'
+                      : '被依赖')
               return (
                 <button
                   key={l.from + '|' + l.to}
                   onClick={() => choose(path)}
                   onPointerEnter={() => trace(path)}
-                  title={label + ' · ' + path}
+                  title={label + ' · ' + (l.module ? l.module + ' · 站点文件 ' : '') + path}
                 >
                   {out ? (
                     <ArrowUpRight className="outgoing" size={17} />
@@ -201,8 +213,8 @@ export function Inspector({
                       {base(path)}
                     </b>
                     <small title={path}>
-                      {label} · {folder(path)}
-                      {l.names.length ? ' · ' + l.names.join(', ') : ''}
+                      {label} · {l.module || folder(path)}
+                      {!l.module && l.names.length ? ' · ' + l.names.join(', ') : ''}
                     </small>
                   </span>
                   <ChevronRight size={16} />

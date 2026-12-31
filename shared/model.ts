@@ -26,6 +26,10 @@ export interface SourceFile {
   hash: string
   language: string
   lines: number
+  /** Confirmed (or explicitly ruled out) by a package manifest or the syntax tree. */
+  entry?: boolean
+  /** A repository path is never rewritten for history or source requests. */
+  relative?: string
 }
 
 export interface Connection {
@@ -33,6 +37,8 @@ export interface Connection {
   to: string
   kind: 'call' | 'import'
   names: string[]
+  module?: string
+  inferred?: boolean
 }
 
 export interface Edit {

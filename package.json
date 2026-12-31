@@ -19,6 +19,8 @@
     "demo:pack": "node scripts/pack-demo.ts"
   },
   "dependencies": {
+    "@lezer/common": "^1.5.7",
+    "@lezer/go": "^1.0.1",
     "highlight.js": "^11.11.1",
     "lucide-react": "^0.577.0",
     "react": "^19.2.0",
@@ -34,5 +36,11 @@
     "playwright-core": "^1.65.1",
     "prettier": "^3.8.1",
     "vite": "^7.3.0"
+  },
+  "license": "MIT",
+  "author": "Tano",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AhsokaTano26/git-city.git"
   }
 }

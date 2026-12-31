@@ -222,6 +222,56 @@ test('physical lines include blank lines and the unterminated last line', () => 
   assert.deepEqual(['', '\n', 'a\nb', 'a\r\n\r\n', 'a\n\nx\n'].map(lineCount), [0, 1, 2, 2, 3])
 })
 
+test('scoped analysis reads committed manifests at each revision, including ancestor Go modules', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'git city module-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (...args: string[]) =>
+    execFileSync('git', [
+      '-C',
+      root,
+      '-c',
+      'user.name=City Test',
+      '-c',
+      'user.email=dev@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      '-c',
+      'core.hooksPath=/dev/null',
+      ...args,
+    ])
+  git('init', '-qb', 'main')
+  const area = 'services/shop'
+  mkdirSync(join(root, area, 'app/user'), { recursive: true })
+  const write = (name: string, code: string) => writeFileSync(join(root, area, name), code)
+  const save = (prefix: string, entry: string) => {
+    writeFileSync(join(root, 'go.mod'), 'module ' + prefix + '\n')
+    write('package.json', JSON.stringify({ bin: { shop: './' + entry } }))
+    git('add', '-A')
+    git('commit', '-qm', prefix)
+  }
+  write(
+    'launch.go',
+    'package main\nimport "site.local/db/services/shop/app/user"\nfunc main(){ user.Start() }',
+  )
+  write('app/user/server.go', 'package user\nfunc Start() {}')
+  write('a.ts', 'console.log(1)')
+  write('b.ts', 'console.log(2)')
+  save('site.local/db', 'a.ts')
+  save('moved.local/pkg', 'b.ts')
+  write('package.json', '{}')
+  writeFileSync(join(root, 'go.mod'), 'module site.local/db\n')
+  const city = await City.open(await localProject(root, area))
+  for (const i of [1, 0, 1]) {
+    const f = await city.frame(i)
+    assert.deepEqual(
+      f.files.filter((x) => x.entry).map((x) => x.relative),
+      [i ? 'b.ts' : 'a.ts', 'launch.go'],
+    )
+    assert.equal(f.links.length, i ? 0 : 2)
+    assert.equal(f.files.length, 4)
+  }
+})
+
 test('only readable source lifetimes produce changes, histories and demolition links', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'git-city-visible-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))

@@ -3,6 +3,8 @@ import { posix } from 'node:path'
 import type { Connection, DocumentContent, OutlineItem, SourceFile } from '../shared/model.ts'
 import { base, folder, lineCount } from '../shared/model.ts'
 import { language } from './languages.ts'
+import { connectGo, parseGo } from './go.ts'
+import type { GoSource } from './go.ts'
 
 interface Usage {
   spec: string
@@ -17,7 +19,7 @@ export interface Parsed {
   imports: Usage[]
   calls: Call[]
   exports: Map<string, string>
-  goToolOnly?: boolean
+  go?: GoSource
 }
 
 const scriptLang = new Set(['JavaScript', 'TypeScript', 'Vue', 'Svelte', 'Astro'])
@@ -31,8 +33,10 @@ export function parseFile(path: string, source: string): Parsed {
     } catch {
       /* Malformed or deeply nested code still gets a building and a reader. */
     }
-  } else if (lang === 'Python') parsePython(source, result)
-  else parseCommon(lang, source, result)
+  } else if (lang === 'Go') parseGo(source, result)
+  else if (lang === 'Thrift' || lang === 'Protobuf') parseContract(source, result)
+  else if (lang === 'Python') parsePython(source, result)
+  else parseCommon(source, result)
   return result
 }
 
@@ -56,7 +60,7 @@ function parseScript(path: string, source: string, out: Parsed) {
     : path.endsWith('tsx') || mixed
       ? ts.ScriptKind.TSX
       : ts.ScriptKind.TS
-  const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, false, kind)
+  const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
   const line = (n: ts.Node) => tree.getLineAndCharacterOfPosition(n.getStart(tree)).line + 1
   const add = (name: string, node: ts.Node, kind: OutlineItem['kind'] = 'function') => {
     if (name && name.length < 160) out.outline.push({ name, line: line(node), kind })
@@ -72,6 +76,50 @@ function parseScript(path: string, source: string, out: Parsed) {
     ts.isStringLiteralLike(node.arguments[0])
       ? node.arguments[0].text
       : undefined
+  // Keep local bindings out of the import graph, including declarations
+  // below a reference and destructured function arguments.
+  const locals = new WeakMap<ts.Node, Set<string>>()
+  const declare = (scope: ts.Node, id: ts.BindingName) => {
+    if (ts.isIdentifier(id)) {
+      if (!locals.has(scope)) locals.set(scope, new Set())
+      locals.get(scope)!.add(id.text)
+    } else for (const el of id.elements) if (ts.isBindingElement(el)) declare(scope, el.name)
+  }
+  const scan = (node: ts.Node) => {
+    if (ts.isParameter(node)) declare(node.parent, node.name)
+    if (
+      (ts.isVariableDeclaration(node) && !(node.initializer && commonJs(node.initializer))) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isClassDeclaration(node)
+    ) {
+      let scope = node.parent
+      const functionScoped =
+        ts.isVariableDeclaration(node) &&
+        ts.isVariableDeclarationList(scope) &&
+        !(scope.flags & ts.NodeFlags.BlockScoped)
+      while (
+        !ts.isSourceFile(scope) &&
+        !ts.isFunctionLike(scope) &&
+        !ts.isCatchClause(scope) &&
+        (functionScoped ||
+          !(
+            ts.isBlock(scope) ||
+            ts.isForStatement(scope) ||
+            ts.isForOfStatement(scope) ||
+            ts.isForInStatement(scope)
+          ))
+      )
+        scope = scope.parent
+      if (node.name && !ts.isSourceFile(scope)) declare(scope, node.name)
+    }
+    ts.forEachChild(node, scan)
+  }
+  scan(tree)
+  const shadowed = (node: ts.Node, key: string) => {
+    for (let current: ts.Node | undefined = node; current; current = current.parent)
+      if (locals.get(current)?.has(key)) return true
+    return false
+  }
   const exported = (value: ts.Expression, key: string) => {
     if (ts.isIdentifier(value)) out.exports.set(key, value.text)
     if (ts.isFunctionExpression(value) || ts.isArrowFunction(value) || ts.isClassExpression(value)) {
@@ -173,15 +221,34 @@ function parseScript(path: string, source: string, out: Parsed) {
         const binding = '\0factory' + node.pos
         addImport(commonJs(callee)!, [[binding, 'default']])
         out.calls.push({ name: 'default', receiver: binding, line: line(node) })
-      } else if (ts.isIdentifier(callee))
+      } else if (ts.isIdentifier(callee) && !shadowed(node, callee.text))
         out.calls.push({ name: callee.text, receiver: '', line: line(node) })
-      else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
+      else if (
+        ts.isPropertyAccessExpression(callee) &&
+        ts.isIdentifier(callee.expression) &&
+        !shadowed(node, callee.expression.text)
+      ) {
         out.calls.push({ name: callee.name.text, receiver: callee.expression.text, line: line(node) })
       }
     }
     ts.forEachChild(node, walk)
   }
   walk(tree)
+}
+
+function parseContract(source: string, out: Parsed) {
+  const rows = source.replace(/\/\*[\s\S]*?\*\//g, (s) => s.replace(/[^\n]/g, ' ')).split('\n')
+  for (const [i, row] of rows.entries()) {
+    const include = /^\s*(?:include|import(?:\s+(?:public|weak))?)\s*["']([^"']+)["']/.exec(row)
+    if (include) out.imports.push({ spec: include[1], bindings: [] })
+    const item = /^\s*(service|struct|enum|union|exception|message|rpc)\s+(\w+)/.exec(row)
+    if (item)
+      out.outline.push({
+        name: item[2],
+        line: i + 1,
+        kind: item[1] === 'service' ? 'class' : item[1] === 'rpc' ? 'function' : 'type',
+      })
+  }
 }
 
 function collectCalls(code: string, line: number, out: Parsed, skip?: string) {
@@ -219,37 +286,18 @@ function parsePython(source: string, out: Parsed) {
 }
 
 // Conservative file-level hints for additional languages. No code in the source tree is executed.
-function parseCommon(lang: string, source: string, out: Parsed) {
-  let goBlock = false
+function parseCommon(source: string, out: Parsed) {
   const stripped = source.replace(/\/\*[\s\S]*?\*\//g, (s) => s.replace(/[^\n]/g, ' '))
-  // A go:generate directive is a source input worth reading, but is not the
-  // package implementation. Never redirect imports to it once output is gone.
-  if (lang === 'Go') {
-    out.goToolOnly =
-      /^\/\/go:build\s+ignore\s*$/m.test(stripped) ||
-      /^\s*package\s+\w+\s*;?\s*$/.test(stripped.replace(/\/\/.*$/gm, ''))
-  }
   const lines = stripped.split('\n')
   for (let i = 0; i < lines.length; i++) {
     const code = lines[i].trim().replace(/\/\/.*$/, '')
-    if (lang === 'Go' && /^import\s*\(/.test(code)) {
-      goBlock = true
-      continue
-    }
-    if (goBlock && code.startsWith(')')) {
-      goBlock = false
-      continue
-    }
     const inc =
       /^(?:#\s*include|@(?:import|use|forward)|require(?:_relative)?|import|source)\s*[(]?\s*["'<]([^"'>]+)["'>]/.exec(
         code,
       )
-    const go = lang === 'Go' && /^(?:import\s+)?(?:(\w+)\s+)?"([^"]+)"/.exec(code)
     const java = /^(?:import|using)\s+([\w.]+)\b/.exec(code)
     const rust = /^(?:pub\s+)?(?:mod|use)\s+([\w:]+)/.exec(code)
-    if (go && (goBlock || code.startsWith('import'))) {
-      out.imports.push({ spec: go[2], bindings: [[go[1] || base(go[2]), '*']] })
-    } else if (inc) out.imports.push({ spec: inc[1], bindings: [] })
+    if (inc) out.imports.push({ spec: inc[1], bindings: [] })
     else if (java)
       out.imports.push({ spec: java[1].replaceAll('.', '/'), bindings: [[java[1].split('.').at(-1)!, '*']] })
     else if (rust) {
@@ -277,38 +325,54 @@ function parseCommon(lang: string, source: string, out: Parsed) {
 
 type Resolved = Usage & { targets: string[] }
 
-export function connect(files: SourceFile[], parsed: Map<string, Parsed>) {
+export function connect(
+  files: SourceFile[],
+  parsed: Map<string, Parsed>,
+  modules = new Map<string, string>(),
+) {
+  const goLinks: Connection[] = []
+  const occurrences = new Map<string, DocumentContent['occurrences']>()
+  const goFiles = files.filter((f) => f.language === 'Go')
+  if (goFiles.length) {
+    connectGo(goFiles, parsed, modules, goLinks, occurrences)
+    files = files.filter((f) => f.language !== 'Go')
+  }
   const paths = new Set(files.map((f) => f.path))
   const stems = new Map<string, string>()
-  const dirs = new Map<string, string[]>()
+  const family = (lang: string) => (scriptLang.has(lang) ? 'script' : lang === 'Python' ? 'python' : 'other')
   const suffixes = new Map<string, string | null>()
   const imports = new Map<string, Resolved[]>()
   const links = new Map<string, Connection>()
-  const occurrences = new Map<string, DocumentContent['occurrences']>()
   for (const file of files) {
     const stem = file.path.replace(/\.[^/.]+$/, '')
-    if (!stems.has(stem) || /\.[jt]sx?$/.test(file.path)) stems.set(stem, file.path)
-    const dir = folder(file.path)
-    if (!dirs.has(dir)) dirs.set(dir, [])
-    dirs.get(dir)!.push(file.path)
+    const index = family(file.language) + '\0' + stem
+    if (!stems.has(index) || /\.[jt]sx?$/.test(file.path)) stems.set(index, file.path)
     const parts = stem.split('/')
     for (let i = Math.max(0, parts.length - 6); i < parts.length; i++) {
       const key = parts.slice(i).join('/')
       suffixes.set(key, suffixes.has(key) ? null : file.path)
     }
   }
-  const lookup = (key: string) => {
+  const lookupFor = (lang: string, key: string) => {
     const clean = posix.normalize(key)
-    if (paths.has(clean)) return clean
-    return (
-      stems.get(clean) ??
-      stems.get(clean.replace(/\.(?:mjs|cjs|jsx|js)$/, '')) ??
-      stems.get(clean + '/index') ??
-      stems.get(clean + '/__init__') ??
-      stems.get(clean + '/mod')
+    const group = family(lang)
+    if (
+      paths.has(clean) &&
+      (family(language(clean)!) === group ||
+        group === 'other' ||
+        (group === 'script' && ['CSS', 'Less', 'SCSS'].includes(language(clean)!)))
     )
+      return clean
+    const root = group + '\0' + clean
+    if (group === 'script')
+      return (
+        stems.get(root) ?? stems.get(root.replace(/\.(?:mjs|cjs|jsx|js)$/, '')) ?? stems.get(root + '/index')
+      )
+    if (group === 'python') return stems.get(root) ?? stems.get(root + '/__init__')
+    return stems.get(root) ?? stems.get(root + '/mod')
   }
   function resolve(file: SourceFile, usage: Usage): string[] {
+    const lookup = (key: string) => lookupFor(file.language, key)
     const spec = usage.spec,
       dir = folder(file.path)
     let target: string | undefined
@@ -324,14 +388,10 @@ export function connect(files: SourceFile[], parsed: Map<string, Parsed>) {
       const child = usage.bindings[0]?.[1]
       if (child && child !== '*') target = lookup(posix.join(root, child))
       target ??= lookup(root) ?? lookup('src/' + root) ?? lookup(posix.join(dir, key))
-    } else if (file.language === 'Go') {
-      const matches = [...dirs.keys()].filter((d) => d !== '.' && (spec.endsWith('/' + d) || spec === d))
-      const best = matches.sort((a, b) => b.length - a.length)[0]
-      return best
-        ? dirs
-            .get(best)!
-            .filter((p) => p.endsWith('.go') && !p.endsWith('_test.go') && !parsed.get(p)?.goToolOnly)
-        : []
+    } else if (file.language === 'Thrift' || file.language === 'Protobuf') {
+      const rel = posix.join(dir, spec)
+      target = paths.has(rel) ? rel : paths.has(spec) ? spec : undefined
+      if (target && language(target) !== file.language) return []
     } else {
       target =
         lookup(posix.join(dir, spec)) ??
@@ -347,7 +407,10 @@ export function connect(files: SourceFile[], parsed: Map<string, Parsed>) {
   const link = (from: string, to: string, kind: Connection['kind'], name: string) => {
     if (from === to) return
     const key = from + '\0' + to + '\0' + kind
-    if (!links.has(key)) links.set(key, { from, to, kind, names: [] })
+    if (!links.has(key)) {
+      const hint = kind === 'call' && !scriptLang.has(language(from)!)
+      links.set(key, { from, to, kind, names: [], ...(hint ? { inferred: true } : {}) })
+    }
     const names = links.get(key)!.names
     if (name && !names.includes(name)) names.push(name)
   }
@@ -388,9 +451,9 @@ export function connect(files: SourceFile[], parsed: Map<string, Parsed>) {
     for (const item of imports.get(f.path)!) {
       if (item.reexport) continue
       for (const [key, imported] of item.bindings) bound.set(key, { targets: item.targets, imported })
-      if (!item.bindings.length || item.bindings[0]?.[0] === '*') item.targets.forEach((t) => wildcard.add(t))
+      if (!scriptLang.has(f.language) && (!item.bindings.length || item.bindings[0]?.[0] === '*'))
+        item.targets.forEach((t) => wildcard.add(t))
     }
-    if (f.language === 'Go') dirs.get(folder(f.path))?.forEach((t) => wildcard.add(t))
     for (const { name, receiver, line } of calls) {
       const binding = bound.get(receiver || name)
       const imported =
@@ -407,9 +470,8 @@ export function connect(files: SourceFile[], parsed: Map<string, Parsed>) {
             break
           }
         }
-        // Go imports refer to packages. The last visible file may not define
-        // the member at all, e.g. middleware.go next to generated routes.
-        if (!target && binding.targets.length === 1 && f.language !== 'Go') target = binding.targets[0]
+        if (!target && binding.targets.length === 1 && !scriptLang.has(f.language))
+          target = binding.targets[0]
       } else if (!receiver && !hasName(f.path, name) && wildcard.size) {
         const from = [...wildcard].filter((p) => hasName(p, name))
         if (from.length === 1) target = from[0]
@@ -420,5 +482,5 @@ export function connect(files: SourceFile[], parsed: Map<string, Parsed>) {
       }
     }
   }
-  return { links: [...links.values()], occurrences }
+  return { links: [...goLinks, ...links.values()], occurrences }
 }

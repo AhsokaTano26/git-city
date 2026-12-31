@@ -78,7 +78,10 @@ export class City {
       const item = this.parsed.get(key(path, hash))
       if (item) parsed.set(path, item)
     }
-    const contents = await this.project.blobs([...missing])
+    const [contents, config] = await Promise.all([
+      this.project.blobs([...missing]),
+      this.project.manifests?.(change.meta.id, [...tree.keys()]),
+    ])
     const files: SourceFile[] = []
     const fresh = new Map<string, Parsed | null>()
     for (const [path, hash] of entries) {
@@ -94,9 +97,14 @@ export class City {
         if (info) parsed.set(path, info)
       }
       const info = parsed.get(path)
-      if (info) files.push({ path, hash, lines: info.lines, language: language(path)! })
+      if (!info) throw new UserError('该提交缺少源码对象，无法完整显示。')
+      const item: SourceFile = { path, hash, lines: info.lines, language: language(path)! }
+      if (info.go) item.entry = !info.go.toolOnly && info.go.pkg === 'main' && info.go.functions.has('main')
+      else if (config?.entries.has(path)) item.entry = true
+      if (!this.project.demo && this.project.scope) item.relative = path.slice(this.project.scope.length + 1)
+      files.push(item)
     }
-    const { links, occurrences } = connect(files, parsed)
+    const { links, occurrences } = connect(files, parsed, config?.modules)
     return {
       snapshot: {
         index,

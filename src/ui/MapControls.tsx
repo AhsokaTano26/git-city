@@ -63,7 +63,14 @@ export function MapControls({
                   <Icon size={17} className={'layer-' + key} />
                   {label}
                   {(key === 'calls' || key === 'metro') && (
-                    <small aria-hidden="true" title="当前版本的跨文件连接数">
+                    <small
+                      aria-hidden="true"
+                      title={
+                        key === 'calls'
+                          ? '跨文件调用数，同方向按文件对合并'
+                          : '依赖连接数，Go 按来源文件和导入包合并'
+                      }
+                    >
                       {(key === 'calls' ? calls : links.length - calls).toLocaleString()}
                     </small>
                   )}

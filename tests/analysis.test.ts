@@ -90,7 +90,7 @@ test('removed Go implementations do not redirect calls to generator directives o
   )
 })
 
-function graph(sources: Record<string, string>) {
+function graph(sources: Record<string, string>, modules?: Map<string, string>) {
   const parsed = new Map(Object.entries(sources).map(([path, code]) => [path, parseFile(path, code)]))
   const files = [...parsed].map(([path, info]) => ({
     path,
@@ -98,8 +98,139 @@ function graph(sources: Record<string, string>) {
     hash: '',
     language: language(path)!,
   }))
-  return { ...connect(files, parsed), parsed }
+  return { ...connect(files, parsed, modules), parsed }
 }
+
+test('Go records functions called by the source, not comments, interface signatures or test helpers', () => {
+  const { links, occurrences, parsed } = graph(
+    {
+      'app/server.go': [
+        'package app',
+        'import (',
+        '  local "example.org/p/tools"',
+        '  "example.org/p/other"',
+        '  _ "example.org/p/debug"',
+        ')',
+        'type Server interface { Validate() error; IsValid() bool }',
+        'type Stub func()',
+        'var fake = "Validate()"',
+        'func Handle() {',
+        '  // IsValid()',
+        '  go local.Dispatch[int](42)',
+        '  util.Connect()',
+        '  defer Flush()',
+        '  { local := client{}; local.Dispatch(1) }',
+        '  local.Dispatch(1)',
+        '}',
+        'func Shadow(Flush func()) { Flush() }',
+        'func (c *client) Validate() error { return nil }',
+      ].join('\n'),
+      'app/server_test.go': 'package app\nfunc Validate() {}\nfunc IsValid() {}\nfunc TestFoo(){Handle()}',
+      'app/fixture_test.go': 'package app_test\nfunc Flush() {}',
+      'app/utils.go': 'package app\nfunc Flush() {}',
+      'app/misc.go': 'package app\nfunc (c client) Flush() {}',
+      'tools/server.go': 'package workers\nfunc Init() {}',
+      'tools/dispatch.go': 'package workers\nfunc Dispatch[T any](n T) {}',
+      'tools/dispatch_test.go': 'package workers\nfunc Dispatch() {}',
+      'other/driver.go': 'package util\nfunc Connect() {}',
+      'debug/debug.go': 'package debug\nfunc Dump() {}',
+    },
+    new Map([['.', 'example.org/p']]),
+  )
+  const edges = links.filter((l) => l.from === 'app/server.go')
+  assert.equal(edges.filter((l) => l.kind === 'import').length, 3)
+  assert.ok(
+    edges.some(
+      (l) => l.kind === 'import' && l.module === 'example.org/p/tools' && l.to === 'tools/server.go',
+    ),
+  )
+  assert.ok(edges.every((l) => !l.inferred && !l.to.endsWith('_test.go')))
+  assert.deepEqual(occurrences.get('app/server.go'), [
+    { name: 'Dispatch', line: 12, target: 'tools/dispatch.go' },
+    { name: 'Connect', line: 13, target: 'other/driver.go' },
+    { name: 'Flush', line: 14, target: 'app/utils.go' },
+    { name: 'Dispatch', line: 16, target: 'tools/dispatch.go' },
+  ])
+  assert.ok(
+    links.some((l) => l.from === 'app/server_test.go' && l.to === 'app/server.go' && l.kind === 'call'),
+  )
+  assert.ok(!parsed.get('app/server.go')!.calls.some((c) => ['func', 'Validate', 'IsValid'].includes(c.name)))
+})
+
+test('Go does not turn the standard library or an unrelated module into a local dependency', () => {
+  const { links } = graph(
+    {
+      'main.go':
+        'package main\nimport ("fmt"; "unrelated.example/fmt"; "example.com/api"; "x.test/ext")\nfunc main(){fmt.Println(); api.Get(); ext.Run()}',
+      'fmt/printer.go': 'package fmt\nfunc Println(){}',
+      'api/handler.go': 'package api\nfunc Get(){}',
+      'vendorless/ext/entry.go': 'package ext\nfunc Run(){}',
+    },
+    new Map([
+      ['.', 'example.com'],
+      ['vendorless/ext', 'x.test/ext'],
+    ]),
+  )
+  assert.deepEqual(
+    links.filter((l) => l.kind === 'import').map((l) => l.module),
+    ['example.com/api', 'x.test/ext'],
+  )
+  assert.deepEqual(
+    links.filter((l) => l.kind === 'call').flatMap((l) => l.names),
+    ['Get', 'Run'],
+  )
+  assert.ok(
+    graph({
+      'fmt/x.go': 'package fmt\nfunc Println(){}',
+      'm.go': 'package x\nimport "fmt"\nfunc F(){fmt.Println()}',
+    }).links.length === 0,
+  )
+  assert.ok(
+    graph({
+      'pkg/p.go': 'package pkg\nfunc P(){}',
+      'm.go': 'package m\nimport "app/pkg"\nfunc F(){pkg.P()}',
+    }).links.every((l) => l.inferred),
+  )
+})
+
+test('contracts have include routes and an outline, never calls from service declarations', () => {
+  const { links, parsed } = graph({
+    'idl/rpc/types.thrift': 'struct User {}',
+    'idl/api/user.thrift':
+      '/* include "fake.thrift" */\ninclude "../rpc/types.thrift"\nservice UserApi {\n User Query(1:i32 id)\n}',
+    'idl/api/fake.thrift': '# generated headers are separate from imports',
+    'idl/api/def.proto': 'import public "types.proto";\nmessage Address {}',
+    'idl/api/types.proto': 'message Type {}',
+  })
+  assert.deepEqual(
+    links.map((l) => [l.kind, l.to]),
+    [
+      ['import', 'idl/rpc/types.thrift'],
+      ['import', 'idl/api/types.proto'],
+    ],
+  )
+  assert.deepEqual(parsed.get('idl/api/user.thrift')!.outline, [{ kind: 'class', name: 'UserApi', line: 3 }])
+})
+
+test('script imports ignore shadowed names and do not cross language boundaries', () => {
+  const { links, occurrences } = graph({
+    'index.ts':
+      "import { format } from './lib'; import * as api from './lib';\nfunction run(format:Function){format()}\n{const api={format(){}};api.format()}\nformat();api.format()",
+    'lib.ts': 'export function format(){}',
+    'main.py': 'import lib\nlib.format()',
+    'only.py': 'def open_file(): pass',
+    'entry.js': "import { open_file } from './only';open_file()",
+    'use.py': 'from .util import run\nrun()',
+    'util.py': 'def run(): pass',
+    'util.ts': 'export function run(){}',
+  })
+  assert.deepEqual(
+    occurrences.get('index.ts')!.map((x) => x.line),
+    [4, 4],
+  )
+  assert.ok(!links.some((l) => l.from === 'main.py' || l.from === 'entry.js'))
+  assert.equal(links.find((l) => l.from === 'use.py')?.to, 'util.py')
+})
 
 test('resolves TS extensions, barrels, aliases, class constructors and namespaces', () => {
   const { links, occurrences, parsed } = graph({
