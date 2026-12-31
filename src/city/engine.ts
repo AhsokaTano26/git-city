@@ -121,6 +121,8 @@ export class Engine {
   private reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
   private segment = new T.Raycaster()
   private paused = false
+  private covered = false
+  private lastDraw = 0
   private stopped = false
   private dirty = true
   private justEntered = false
@@ -658,6 +660,10 @@ export class Engine {
     if (!path && this.rig.autoFit && this.frame) path = walkStart(this.frame)
     this.rig.setWalk(true, path ? this.plan?.sites.get(path) : undefined)
   }
+  setCovered(covered: boolean) {
+    this.covered = covered
+    if (!covered) this.dirty = true
+  }
   enter(path: string, complete: () => void) {
     const site = this.plan?.sites.get(path)
     if (!site || this.justEntered) return
@@ -694,9 +700,11 @@ export class Engine {
   private tick = (time: number) => {
     if (this.stopped) return
     this.id = requestAnimationFrame(this.tick)
-    if (document.hidden || !this.plan) return
+    if (document.hidden || !this.plan || (this.covered && !this.dirty)) return
     if (this.paused) {
-      if (this.room && (this.dirty || (!this.reduced && time - this.previous >= 75))) this.renderWindow(time)
+      const interval = this.softwareRendering ? 200 : 75
+      if (this.room && (this.dirty || (!this.reduced && time - this.previous >= interval)))
+        this.renderWindow(time)
       return
     }
     const elapsed = time - this.previous
@@ -722,7 +730,16 @@ export class Engine {
       this.dirty ||
       !this.lastTransform.equals(camera.matrixWorld) ||
       !this.lastLens.equals(camera.projectionMatrix)
-    if (this.reduced && !changed && !this.moves.length) return
+    // Keep handling navigation on every tick. Only throttle decorative
+    // motion when the camera is still and the CPU is doing the rasterizing.
+    if (
+      !changed &&
+      !this.moves.length &&
+      !this.shore &&
+      (this.reduced || (this.softwareRendering && time - this.lastDraw < 200))
+    )
+      return
+    this.lastDraw = time
     const running = this.reduced ? 0 : (time - this.zero) / 1000
     this.water.mesh.material.uniforms.time.value = running
     this.skybox.position.copy(this.rig.camera.position)

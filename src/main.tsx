@@ -182,6 +182,7 @@ function App() {
     }
   }, [engine, frame, revision])
   useLayoutEffect(() => engine?.setLayers(layers), [engine, layers])
+  useLayoutEffect(() => engine?.setCovered(!!popup || opening), [engine, popup, opening])
   useLayoutEffect(() => engine?.setSelection(selected, tracing), [engine, selected, tracing])
   useEffect(() => {
     if (!menu) return

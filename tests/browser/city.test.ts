@@ -111,7 +111,13 @@ const touch = { timeout: process.env.CI ? 240_000 : 120_000 }
 
 test('desktop city, source navigation and history', desktop, async (t) => {
   const { browser, url, stage, monitor, checkPage } = await start(t)
-  const page = await browser.newPage({ viewport: { width: 1360, height: 830 }, locale: 'zh-CN' })
+  const page = await browser.newPage({
+    viewport: { width: 1360, height: 830 },
+    locale: 'zh-CN',
+    // Exercise the full motion path separately. Keep this interaction suite
+    // deterministic when GitHub's CPU-only browser is compositing the scene.
+    reducedMotion: process.env.CI ? 'reduce' : 'no-preference',
+  })
   monitor(page)
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   const wait = (selector: string, text: string) =>
@@ -441,4 +447,49 @@ test('touch controls, small screens and large-map zoom', touch, async (t) => {
   await mobile.locator('.inspector h2').filter({ hasText: 'main.ts' }).waitFor()
   await checkPage(mobile)
   stage('Touch workflows complete')
+})
+
+test('live desktop motion, animated entry and automatic playback', { timeout: 120_000 }, async (t) => {
+  const { browser, url, stage, monitor, checkPage } = await start(t)
+  const page = await browser.newPage({
+    viewport: { width: 980, height: 640 },
+    locale: 'zh-CN',
+    reducedMotion: 'no-preference',
+  })
+  monitor(page)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  stage('Checking live city motion')
+  await page.goto(url)
+  await page.locator('.district-pin:not([hidden])').first().waitFor()
+  const clip = { x: 50, y: 100, width: 870, height: 340 }
+  const still = await page.screenshot({ clip })
+  // The camera is parked. The water and traffic should keep moving.
+  await page.waitForFunction(
+    () =>
+      new Promise((resolve) => {
+        const start = performance.now()
+        const next = (time: number) => (time - start > 350 ? resolve(true) : requestAnimationFrame(next))
+        requestAnimationFrame(next)
+      }),
+  )
+  assert.ok(!still.equals(await page.screenshot({ clip })), 'the 3D scene animates at rest')
+  stage('Entering the controller and leaving it')
+  await button('漫游').click()
+  await page.locator('.walk-hint button').filter({ hasText: 'core.controller.js' }).click()
+  await page.locator('.reader h1').filter({ hasText: 'core.controller.js' }).waitFor()
+  await page.locator('.source-line').first().waitFor()
+  await button('离开建筑').click()
+  await button('退出漫游').click()
+  stage('Checking playback advances without another click')
+  await button('从头巡览').click()
+  const slider = page.getByRole('slider')
+  await page.waitForFunction(() => {
+    const progress = document.querySelector<HTMLInputElement>('input[type=range]')?.valueAsNumber ?? 0
+    return progress > 0 && progress < 2802
+  })
+  await button('暂停').click()
+  await page.locator('.needle.pending').waitFor({ state: 'hidden' })
+  assert.ok(Number(await slider.inputValue()) > 0)
+  await checkPage(page)
+  stage('Animated workflows complete')
 })
