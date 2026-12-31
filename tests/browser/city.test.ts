@@ -1,0 +1,303 @@
+import { strict as assert } from 'node:assert'
+import { once } from 'node:events'
+import { spawn, execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, dirname } from 'node:path'
+import { test } from 'node:test'
+import { createInterface } from 'node:readline'
+import { chromium } from 'playwright-core'
+
+test('live city, source navigation, time travel and touch controls', { timeout: 90_000 }, async (t) => {
+  const server = spawn(process.execPath, ['server/index.ts'], {
+    env: { ...process.env, PORT: '0' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  t.after(() => {
+    if (server.exitCode === null) server.kill()
+  })
+  const lines = createInterface({ input: server.stdout })
+  const [output] = await Promise.race([
+    once(lines, 'line'),
+    once(server, 'exit').then(() => {
+      throw new Error('Server exited before binding')
+    }),
+  ])
+  const url = String(output).match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0]
+  assert.ok(url)
+  const browser = await chromium.launch({
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+    args: ['--enable-unsafe-swiftshader'],
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1360, height: 830 }, locale: 'zh-CN' })
+  page.setDefaultTimeout(12_000)
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (['error', 'warning'].includes(m.type())) errors.push(m.text())
+  })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const wait = (selector: string, text: string) =>
+    page.locator(selector).filter({ hasText: text }).first().waitFor()
+  await page.goto(url)
+  assert.equal(await page.title(), 'Git 城市')
+  await wait('.totals', '89 建筑')
+  await page.locator('.district-pin:not([hidden])').first().waitFor()
+  await button('图层').click()
+  const daylight = page.getByRole('switch', { name: '白天' })
+  assert.equal(await daylight.getAttribute('aria-checked'), 'false')
+  await daylight.click()
+  assert.equal(await daylight.getAttribute('aria-checked'), 'true')
+  await daylight.click()
+  for (const [label, count] of [
+    ['函数调用道路', '156'],
+    ['模块依赖地铁', '289'],
+  ]) {
+    assert.equal(await page.getByRole('switch', { name: label }).locator('small').innerText(), count)
+  }
+  const xray = page.getByRole('switch', { name: '透视全部线路' })
+  await xray.click()
+  assert.equal(await xray.getAttribute('aria-checked'), 'true')
+  await xray.click()
+  await button('图层').click()
+
+  // Walk through a physical door, search inside, dismiss search, leave the same building.
+  await button('漫游').click()
+  await page.locator('.walk-hint button').waitFor()
+  const target = (await page.locator('.walk-hint button').innerText()).split('进入 ').at(-1)!
+  await page.keyboard.down('w')
+  try {
+    await wait('.reader h1', target)
+  } finally {
+    await page.keyboard.up('w')
+  }
+  await page.locator('.source-line').first().waitFor()
+  await button('在文件中查找').click()
+  await page.getByPlaceholder('查找代码').fill('config')
+  await page.locator('.source-line.marked').waitFor()
+  const row = await page.locator('.source-line.marked').getAttribute('data-line')
+  await button('下一处').click()
+  assert.notEqual(await page.locator('.source-line.marked').getAttribute('data-line'), row)
+  await page.keyboard.press('Escape')
+  await page.locator('.findbar').waitFor({ state: 'hidden' })
+  await page.keyboard.press('Escape')
+  await button('退出漫游').click()
+
+  // A click restores focus to the search button on close. Enter must not reopen it.
+  await button('搜索文件').click()
+  const query = page.getByPlaceholder('输入文件名或目录路径')
+  await query.fill('core.controller.js')
+  await page.keyboard.press('Enter')
+  await wait('.inspector h2', 'core.controller.js')
+  assert.equal(await page.locator('.search-dialog').count(), 0)
+  await button('关闭详情').click()
+
+  await page.keyboard.press('Control+k')
+  await query.waitFor()
+  assert.ok(await query.evaluate((el) => document.activeElement === el))
+  await page.keyboard.type('core.controller')
+  assert.equal(await query.inputValue(), 'core.controller')
+  await page.keyboard.press('Enter')
+  await button('进入建筑').click()
+  await page
+    .getByRole('button', { name: /determineLastEvent/ })
+    .first()
+    .click()
+  await wait('.elevator strong', '02F')
+  await wait('.elevator span', 'L69 – 136')
+  assert.equal(await page.locator('.source-line.marked').getAttribute('data-line'), '94')
+  const look = () =>
+    page.locator('.lookout canvas').evaluate((canvas) => {
+      const thumb = document.createElement('canvas')
+      thumb.width = 32
+      thumb.height = 18
+      const ctx = thumb.getContext('2d', { willReadFrequently: true })!
+      ctx.drawImage(canvas as HTMLCanvasElement, 0, 0, 32, 18)
+      return [...ctx.getImageData(0, 0, 32, 18).data].filter((_, i) => i % 4 === 1)
+    })
+  const first = await look()
+  assert.ok(new Set(first).size > 14, 'live window has visible geometry')
+  await button('换个朝向').click()
+  await page.waitForFunction(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))),
+  )
+  const around = await look()
+  assert.ok(
+    first.filter((n, i) => Math.abs(n - around[i]) > 7).length > 100,
+    'rotating the window changes the view',
+  )
+  await button('上一层').click()
+  await wait('.elevator strong', '03F')
+  assert.equal(await page.locator('.source-line.marked').getAttribute('data-line'), '137')
+  await button('下一层').click()
+  await wait('.elevator strong', '02F')
+  assert.equal(await page.locator('.source-line.marked').getAttribute('data-line'), '69')
+  await page.locator('.code-area').evaluate((el) => (el.scrollTop = el.scrollHeight))
+  await wait('.elevator strong', '19F')
+  assert.ok(await button('上一层').isDisabled())
+  await page.locator('.code-area').evaluate((el) => (el.scrollTop = 0))
+  await wait('.elevator strong', '01F')
+  assert.ok(await button('下一层').isDisabled())
+  await button('调用').click()
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: /helpers.core.ts/ })
+    .first()
+    .click()
+  await wait('.reader h1', 'helpers.core.ts')
+  await wait('.source-line.marked', 'callback')
+  assert.equal(await page.locator('.source-line.marked').getAttribute('data-line'), '103')
+  assert.ok((await page.locator('.lookout canvas').getAttribute('aria-label'))?.includes('helpers.core.ts'))
+  await button('返回上一文件').click()
+  await wait('.reader h1', 'core.controller.js')
+  await button('历史').click()
+  const event = page.locator('.file-history .current')
+  const sha = (await event.locator('small').innerText()).trim().slice(-7)
+  assert.match(sha, /^[0-9a-f]{7}$/)
+  assert.notEqual(sha, '7ccd4a2')
+  await event.click()
+  await wait('.read-revision', sha)
+  await page.locator('.source-line').first().waitFor()
+  await button('离开建筑').click()
+  await wait('.sha', sha)
+
+  await button('从头巡览').click()
+  await wait('.totals', '1 建筑')
+  await button('暂停').click()
+  await page.locator('.sha').click()
+  const log = page.getByLabel('搜索提交记录')
+  await log.waitFor()
+  assert.ok(await log.evaluate((el) => document.activeElement === el))
+  await page.keyboard.type('d57b619')
+  await page.locator('.log-dialog .options button').first().click()
+  await wait('.sha', 'd57b619')
+  await button('查看文件变更').click()
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: /拆除.*controller.bar.js/ })
+    .click()
+  await wait('.inspector h2', 'controller.bar.js')
+  await button('进入建筑').click()
+  await wait('.read-revision', '19294be')
+  await page.locator('.source-line').first().waitFor()
+  await button('离开建筑').click()
+  await button('关闭详情').click()
+  await page.getByRole('slider').press('End')
+  await wait('.totals', '90 建筑')
+  await button('切换分支').click()
+  await button('2.9').click()
+  await wait('.totals', '55 建筑')
+  await wait('.count', '482 / 482')
+  // No private repository is needed to exercise zoning, generated-code
+  // filtering, street navigation and a real Git version change together.
+  const dir = mkdtempSync(join(tmpdir(), 'git-city-civic-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const git = (...args: string[]) =>
+    execFileSync('git', [
+      '-C',
+      dir,
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'commit.gpgsign=false',
+      '-c',
+      'user.name=City Test',
+      '-c',
+      'user.email=test@example.invalid',
+      ...args,
+    ])
+  git('init', '-q', '-b', 'main')
+  const write = (path: string, content: string) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), content)
+  }
+  write('cmd/app/main.go', 'package main\nfunc main() {}\n')
+  write('cmd/app/wire_gen.go', 'package main\n')
+  git('add', '-A')
+  git('commit', '-qm', 'town hall')
+  write('cmd/app/main.go', 'package main\nimport "town/app/gateway"\nfunc main() { gateway.Run() }\n')
+  write('app/gateway/server.go', 'package gateway\nfunc Run() {}\n')
+  write('app/gateway/server_test.go', 'package gateway\nfunc TestRun() { Run() }\n')
+  write('app/gateway/model.go', '// Code generated by mapper. DO NOT EDIT.\npackage gateway\n')
+  git('add', '-A')
+  git('commit', '-qm', 'open the station')
+  await button('打开仓库').click()
+  await page.locator('#git-path').fill(dir)
+  await button('生成城市').click()
+  await wait('.totals', '3 建筑')
+  await button('使用帮助').click()
+  await wait('.help-dialog', '已排除 2 个自动生成的文件')
+  await button('关闭').click()
+  await button('城市地标').click()
+  assert.equal(await page.locator('.guide-dialog .options button').count(), 2)
+  await page.locator('.guide-dialog .options button').filter({ hasText: '市政厅' }).click()
+  await wait('.inspector h2', 'main.go')
+  await page.locator('.inspector .options button').filter({ hasText: '交通总站' }).click()
+  await wait('.inspector h2', 'server.go')
+  await wait('.inspector .options', '实验楼')
+  await page.locator('.inspector .file-path').click()
+  await wait('.inspector .subtitle', '2 栋建筑')
+  await button('关闭街区').click()
+  await button('搜索文件').click()
+  await query.fill('市政厅')
+  await query.press('Enter')
+  await wait('.inspector h2', 'main.go')
+  await button('漫游').click()
+  await wait('.walk-hint button', '市政厅')
+  await page.keyboard.press('e')
+  await wait('.reader h1', 'main.go')
+  await button('依赖').click()
+  await page.locator('.reader aside button').filter({ hasText: '交通总站' }).click()
+  await wait('.reader h1', 'server.go')
+  await wait('.reader .source-line', 'func Run')
+  await button('返回上一文件').click()
+  await wait('.reader h1', 'main.go')
+  await button('离开建筑').click()
+  await button('退出漫游').click()
+  await page.getByRole('slider').fill('0')
+  await wait('.totals', '1 建筑')
+  await button('城市地标').click()
+  await wait('.guide-dialog', '市政厅')
+  assert.equal(await page.locator('.guide-dialog .options button').count(), 1)
+  await button('关闭').click()
+  await page.close()
+
+  const mobile = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    reducedMotion: 'reduce',
+    locale: 'zh-CN',
+  })
+  mobile.on('pageerror', (e) => errors.push(e.message))
+  await mobile.goto(url)
+  await mobile.locator('.district-pin:not([hidden])').first().waitFor()
+  const tap = (name: string) => mobile.getByRole('button', { name, exact: true }).tap()
+  await tap('漫游')
+  await mobile.locator('.joystick').waitFor()
+  await mobile.locator('.walk-hint button').tap()
+  await mobile.locator('.source-line').first().waitFor()
+  await tap('切换大纲')
+  await mobile.locator('aside.expanded').waitFor()
+  await mobile.locator('.lookout canvas').waitFor()
+  await tap('换个朝向')
+  await tap('上一层')
+  await mobile.locator('.source-line[data-line="69"].marked').waitFor()
+  await tap('离开建筑')
+  await tap('退出漫游')
+  await tap('从头巡览')
+  await tap('暂停')
+  assert.equal(await mobile.locator('.toast').count(), 0)
+  await mobile.setViewportSize({ width: 320, height: 568 })
+  await mobile.locator('.subject').tap()
+  await mobile.locator('.change-heading').waitFor()
+  await tap('关闭')
+  await mobile.setViewportSize({ width: 568, height: 320 })
+  await tap('播放速度')
+  const fits = await mobile.locator('.rate .menu').evaluate((el) => el.scrollHeight <= el.clientHeight + 1)
+  assert.ok(fits, 'speed choices fit in landscape')
+  await tap('2×')
+  assert.deepEqual(errors, [])
+})

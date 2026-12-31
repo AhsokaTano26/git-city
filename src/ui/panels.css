@@ -1,0 +1,687 @@
+.menu,
+.dialog,
+.inspector,
+.card-message,
+.toast,
+.loader {
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink);
+  border-radius: var(--radius);
+  animation: appear 0.14s ease both;
+}
+.menu {
+  position: absolute;
+  left: 0;
+  padding: 10px;
+  width: 228px;
+  z-index: 7;
+}
+.menu.up {
+  bottom: calc(100% + 12px);
+}
+.menu.layer-menu {
+  width: min(259px, calc(100vw - 22px));
+  top: calc(100% + 9px);
+  left: auto;
+  right: 0;
+}
+.layer-menu small {
+  font: 500 12px var(--mono);
+  color: var(--gray);
+}
+.layer-menu .layer-metro {
+  color: var(--mint);
+}
+.layer-menu .layer-calls {
+  color: var(--accent);
+}
+.menu strong {
+  font-size: 13px;
+  color: var(--gray);
+  display: block;
+  padding: 6px 10px 7px;
+  font-weight: 550;
+}
+.menu button,
+.options button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  width: 100%;
+  text-align: left;
+  border-radius: var(--radius);
+  font-weight: 540;
+  min-height: 40px;
+}
+.menu button:hover,
+.options button:hover {
+  background: var(--hover);
+}
+.menu button svg:last-child,
+.switch {
+  margin-left: auto;
+}
+.menu hr,
+.dialog hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 6px;
+}
+.switch {
+  width: 31px;
+  height: 19px;
+  border-radius: 24px;
+  background: var(--edge);
+  padding: 3px;
+  transition: background 0.2s;
+}
+.switch::after {
+  display: block;
+  content: '';
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--ink);
+  transition: transform 0.2s;
+}
+[aria-checked='true'] .switch {
+  background: var(--accent);
+}
+[aria-checked='true'] .switch::after {
+  background: var(--deep);
+  transform: translateX(12px);
+}
+.scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
+}
+body .dialog {
+  width: min(490px, calc(100vw - 30px));
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--edge);
+  box-shadow: var(--shadow);
+  margin: auto;
+  max-height: 90dvh;
+  overscroll-behavior: contain;
+}
+.dialog::backdrop {
+  background: #030b149e;
+}
+.dialog-body {
+  padding: 22px 25px 25px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.dialog header,
+.inspector header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.dialog header .icon,
+.inspector header .icon {
+  margin-left: auto;
+  color: var(--gray);
+}
+.dialog h2,
+.card-message h2 {
+  font-size: 20px;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+}
+.dialog h3 {
+  font-size: 16px;
+  letter-spacing: -0.016em;
+  margin: 18px 0 10px;
+}
+.dialog h3:first-child {
+  margin-top: 0;
+}
+.dialog p,
+.card-message p,
+.options > p {
+  font-size: 14px;
+  color: var(--gray);
+  line-height: 1.69;
+}
+.dialog small {
+  font-size: 12px;
+  color: var(--gray);
+  font-weight: 450;
+}
+.dialog input:not([type='checkbox']) {
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  width: 100%;
+  min-width: 0;
+  height: 41px;
+  padding: 0 12px;
+  outline: none;
+  font-size: 14px;
+  background: var(--night);
+}
+.dialog input:not([type='checkbox']):focus,
+.dialog .search-row:focus-within {
+  border-color: var(--accent);
+}
+.dialog input::placeholder {
+  color: var(--muted);
+}
+.repo-dialog form {
+  display: grid;
+  gap: 9px;
+}
+.repo-dialog label {
+  font-size: 14px;
+  font-weight: 620;
+}
+.repo-dialog label:not(:first-child) {
+  margin-top: 5px;
+}
+.repo-dialog label small {
+  margin-left: 5px;
+}
+.input-row,
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.input-row button {
+  flex: none;
+  min-height: 41px;
+  padding: 0 12px;
+  font-size: 14px;
+}
+.repo-dialog .error-text {
+  color: var(--red);
+}
+.demo-row {
+  border-top: 1px solid var(--line);
+  padding-top: 15px;
+}
+.demo-row button {
+  padding: 6px 0;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  text-align: left;
+  width: 100%;
+}
+.demo-row span {
+  display: grid;
+  flex: 1;
+}
+.demo-row button:hover {
+  color: var(--accent);
+}
+body .branch-dialog {
+  width: min(400px, calc(100vw - 30px));
+}
+.dialog .options {
+  max-height: min(55dvh, 460px);
+  margin: 0 -8px;
+}
+.options button {
+  min-width: 0;
+  color: var(--ink);
+  font-size: 14px;
+  gap: 12px;
+}
+.options button.current {
+  background: var(--highlight);
+  color: var(--accent);
+}
+.options button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.options span b,
+.options span small {
+  display: block;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.options b {
+  font-weight: 580;
+}
+.options small {
+  font-weight: 430;
+  color: var(--gray);
+  font-size: 12px;
+  line-height: 1.58;
+}
+.options button > small {
+  white-space: nowrap;
+}
+.options > p {
+  padding: 18px 8px;
+  text-align: center;
+}
+.search-row {
+  border: 1px solid var(--edge);
+  background: var(--night);
+  border-radius: var(--radius);
+  padding-left: 12px;
+  gap: 2px;
+}
+.search-row > svg {
+  flex: none;
+  color: var(--gray);
+}
+.dialog .search-row input:not([type='checkbox']) {
+  border: 0;
+  box-shadow: none;
+}
+body .search-dialog {
+  width: min(540px, calc(100vw - 28px));
+}
+body .log-dialog {
+  width: min(655px, calc(100vw - 28px));
+}
+.log-tools {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 13px;
+}
+.log-tools button {
+  color: var(--accent);
+  font-weight: 590;
+}
+.log-tools label {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  color: var(--gray);
+  cursor: pointer;
+}
+.log-tools input {
+  accent-color: var(--accent);
+}
+.log-dialog .options .diff {
+  flex: none;
+  font-size: 13px;
+  color: var(--gray);
+}
+.diff em {
+  font-style: normal;
+  color: var(--mint);
+}
+.diff em:last-child {
+  color: var(--red);
+}
+.log-dialog .options .more {
+  justify-content: center;
+  color: var(--accent);
+  font-size: 13px;
+}
+.help-dialog .scroll {
+  max-height: 69dvh;
+  padding: 0 8px 0 0;
+  user-select: text;
+}
+.help-dialog dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 7.85em 1fr;
+  gap: 10px;
+  font-size: 14px;
+}
+.help-dialog dd {
+  margin: 0;
+  color: var(--gray);
+}
+.help-dialog p + p {
+  margin-top: 9px;
+}
+.inspector {
+  position: absolute;
+  right: var(--gutter);
+  top: calc(var(--gutter) + var(--hud-h) + 12px);
+  bottom: auto;
+  width: clamp(315px, 24.5vw, 380px);
+  max-height: calc(100% - var(--floor) - var(--gutter) - var(--hud-h) - 12px);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+}
+.inspector header > svg,
+.inspector .options button > svg:first-child {
+  color: var(--accent);
+}
+.inspector h2 {
+  font: 700 17px var(--mono);
+  letter-spacing: -0.04em;
+}
+.file-path,
+.subtitle {
+  color: var(--gray);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.inspector .subtitle {
+  margin-bottom: 12px;
+}
+.facts {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 13px;
+  margin: 10px 0 13px;
+}
+.facts b {
+  font: 670 24px var(--sans);
+}
+.facts i {
+  width: 3px;
+  height: 3px;
+  background: var(--muted);
+  border-radius: 50%;
+  align-self: center;
+}
+.inspect-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.inspect-actions .primary {
+  flex: 1;
+}
+.inspect-actions .icon {
+  border: 1px solid var(--line);
+  width: 42px;
+  height: 42px;
+}
+.tabs {
+  display: flex;
+  border-bottom: 1px solid var(--line);
+  min-height: 43px;
+  gap: 14px;
+  flex: none;
+}
+.tabs button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: center;
+  color: var(--gray);
+  font-size: inherit;
+  font-weight: 630;
+  position: relative;
+}
+.inspector .tabs button {
+  font-size: 14px;
+}
+.tabs button.active,
+.tabs button:hover {
+  color: var(--accent);
+}
+.tabs .active:after {
+  content: '';
+  height: 3px;
+  position: absolute;
+  bottom: -1px;
+  border-radius: 3px;
+  left: 4px;
+  right: 4px;
+  background: var(--accent);
+}
+.inspector .options {
+  margin: 9px -8px -5px;
+}
+.inspector .options button {
+  gap: 9px;
+}
+.options button svg.incoming {
+  color: var(--accent);
+}
+.options button svg.outgoing {
+  color: var(--mint);
+}
+.card-message,
+.loader,
+.toast {
+  position: absolute;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 16;
+}
+.card-message {
+  top: 42%;
+  width: min(375px, 90vw);
+  padding: 24px;
+  text-align: center;
+}
+.card-message p {
+  margin: 7px 0 14px;
+}
+.card-message button {
+  margin: 9px auto 0;
+}
+.loader,
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--panel);
+  padding: 11px 18px;
+  border-radius: var(--radius);
+  font-size: 14px;
+}
+.loader {
+  top: 50%;
+}
+.toast {
+  bottom: var(--floor);
+  top: auto;
+  transform: translateX(-50%);
+}
+.spin {
+  animation: spin 0.85s linear infinite;
+  color: var(--accent);
+}
+@media (max-width: 720px) {
+  .dialog-body {
+    padding: 16px 18px;
+    gap: 12px;
+  }
+  .inspector {
+    right: var(--gutter);
+    left: var(--gutter);
+    width: auto;
+    top: auto;
+    bottom: var(--floor);
+    padding: 12px 16px;
+    max-height: min(44dvh, calc(100% - var(--floor) - 152px));
+  }
+  .inspector .file-path {
+    font-size: 12px;
+  }
+  .inspector h2 {
+    font-size: 16px;
+  }
+  .facts {
+    margin: 0 0 6px;
+  }
+  .facts b {
+    font-size: 19px;
+  }
+  .inspect-actions {
+    margin: 0 0 3px;
+  }
+  .inspector .tabs {
+    min-height: 36px;
+  }
+  .log-dialog .options .diff {
+    font-size: 11px;
+  }
+  .toast {
+    width: max-content;
+    max-width: 90vw;
+  }
+  .rate > .menu {
+    left: auto;
+    right: 0;
+  }
+  .menu {
+    font-size: 14px;
+    width: 215px;
+  }
+}
+@media (max-height: 660px) and (max-width: 720px) {
+  .inspector {
+    padding: 8px 12px;
+  }
+  .inspector .options {
+    margin-top: 4px;
+  }
+  .inspector .options button {
+    padding: 6px 8px;
+  }
+  .inspector .tabs button {
+    font-size: 13px;
+  }
+  .inspector .options small {
+    font-size: 11px;
+  }
+  .inspector .file-path {
+    display: none;
+  }
+  .inspector .facts b {
+    font-size: 16px;
+  }
+}
+@media (max-height: 530px) and (orientation: landscape) and (min-width: 512px) {
+  .inspector {
+    width: min(46vw, 315px);
+    left: auto;
+    top: auto;
+    bottom: var(--floor);
+    font-size: 13px;
+    padding: 7px 12px;
+  }
+  .inspector h2 {
+    font-size: 14px;
+  }
+  .inspector header {
+    gap: 8px;
+  }
+  .inspector .tabs {
+    gap: 8px;
+    min-height: 33px;
+  }
+  .inspector .inspect-actions .primary,
+  .inspector .inspect-actions .icon {
+    min-height: 33px;
+    height: 33px;
+  }
+  .inspector .tabs button {
+    font-size: 12px;
+  }
+  .inspector .facts {
+    margin: 1px 0 5px;
+  }
+  .inspector .file-path {
+    display: none;
+  }
+  .inspector .facts b {
+    font-size: 16px;
+  }
+}
+@media (max-height: 530px) {
+  .inspector {
+    overflow-y: auto;
+    display: block;
+    max-height: calc(100% - var(--floor) - 58px);
+  }
+  .inspector .scroll {
+    overflow: visible;
+  }
+  .menu {
+    max-height: 60dvh;
+    overflow-y: auto;
+  }
+}
+
+.guide-button,
+.inspector .commit-clock,
+.inspector button.file-path {
+  display: flex;
+  align-items: center;
+}
+.inspector button.file-path {
+  gap: 4px;
+  text-align: left;
+  align-self: flex-start;
+  max-width: 100%;
+  font-family: var(--mono);
+}
+.inspector button.file-path:hover {
+  color: var(--accent);
+}
+.inspector h2 strong {
+  font: 650 17px var(--sans);
+  margin-right: 10px;
+  letter-spacing: 0.02em;
+}
+.inspector .commit-clock {
+  margin-left: auto;
+  font: 500 12px var(--mono);
+  color: var(--gray);
+  gap: 6px;
+}
+.inspector .civic-tabs {
+  gap: 5px;
+}
+.inspector .civic-tabs button {
+  font-size: 13px;
+  gap: 4px;
+  white-space: nowrap;
+}
+.inspector .civic-tabs svg {
+  width: 14px;
+}
+.dialog.guide-dialog .options {
+  max-height: min(61dvh, 520px);
+}
+.guide-dialog .place-symbol,
+.inspector header .place-symbol {
+  width: 21px;
+  height: 21px;
+}
+@media (max-width: 1100px) {
+  .guide-button span {
+    display: none;
+  }
+  .tools .guide-button {
+    padding: 0;
+    width: 36px;
+    justify-content: center;
+  }
+}
+@media (max-width: 540px) {
+  .tools .guide-button {
+    display: none;
+  }
+}
+@media (max-width: 365px) {
+  .inspector .civic-tabs svg {
+    display: none;
+  }
+}

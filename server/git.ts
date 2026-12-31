@@ -1,0 +1,313 @@
+import { spawn } from 'node:child_process'
+import { stat, realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, isAbsolute } from 'node:path'
+import type { Commit } from '../shared/model.ts'
+import { isCandidate } from './languages.ts'
+import { generatedContent, generatedPath } from './generated.ts'
+
+export interface Change {
+  meta: Commit
+  /** Total omitted paths in this revision, independent of the size of its diff. */
+  excludedGenerated?: number
+  /** An empty hash removes a file. Both renames and mode changes are handled as tree edits. */
+  updates: [string, string][]
+}
+
+export type BlobReader = (ids: string[]) => Promise<Map<string, string>>
+export interface Project {
+  name: string
+  branches: Map<string, string>
+  current: string
+  shallow: boolean
+  scope: string
+  demo: boolean
+  history(head: string): Promise<Change[]>
+  blobs: BlobReader
+}
+
+export class UserError extends Error {}
+export const MAX_BYTES = 1024 * 1024
+const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/
+const regular = (mode: string) => mode === '100644' || mode === '100755'
+
+// No checkout, git-show filters, user shell or code execution from the repository.
+export function git(dir: string, args: string[], input?: string, max = 192 * 1024 * 1024) {
+  return new Promise<Buffer>((resolve, reject) => {
+    const env = {
+      ...process.env,
+      GIT_OPTIONAL_LOCKS: '0',
+      GIT_NO_LAZY_FETCH: '1',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_NO_REPLACE_OBJECTS: '1',
+      LC_ALL: 'C',
+    }
+    for (const key of ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) {
+      Reflect.deleteProperty(env, key)
+    }
+    const child = spawn(
+      'git',
+      ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-C', dir, ...args],
+      { env, windowsHide: true, timeout: 120_000 },
+    )
+    let size = 0,
+      err = ''
+    const chunks: Buffer[] = []
+    child.stdout.on('data', (buf: Buffer) => {
+      size += buf.length
+      if (size > max) {
+        child.kill()
+        reject(new UserError('读取的 Git 数据过多，请指定较小的源码目录。'))
+      } else chunks.push(buf)
+    })
+    child.stderr.on('data', (s: Buffer) => {
+      if (err.length < 1024) err += s.toString()
+    })
+    child.stdin.on('error', () => {
+      /* failure is reported by close */
+    })
+    child.on('error', () => reject(new UserError('无法启动 Git，请确认已安装 Git。')))
+    child.on('close', (code) => {
+      if (code === 0) resolve(Buffer.concat(chunks))
+      else if (err.includes('not a git repository'))
+        reject(new UserError('该目录不是 Git 仓库，请选择包含 .git 的项目目录。'))
+      else if (err.includes('dubious ownership'))
+        reject(new UserError('Git 拒绝读取这个目录，请选择当前用户拥有的仓库。'))
+      else reject(new UserError('Git 读取失败，请检查仓库权限、提交历史和本地对象是否完整。'))
+    })
+    child.stdin.end(input)
+  })
+}
+
+export async function readHistory(
+  dir: string,
+  head: string,
+  scope = '',
+  known = new Map<string, boolean>(),
+): Promise<Change[]> {
+  if (!oid.test(head)) throw new UserError('分支指向无效。')
+  const raw = await git(dir, [
+    'log',
+    '--first-parent',
+    '--diff-merges=first-parent',
+    '--root',
+    '--no-renames',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--no-abbrev',
+    '--format=@%H%x00%ct%x00%an%x00%s',
+    '--raw',
+    '-z',
+    head,
+    '--',
+    ...(scope ? [':(literal)' + scope + '/'] : []),
+  ])
+  const history: Change[] = []
+  const unchecked = new Set<string>()
+  let offset = 0
+  const next = () => {
+    const end = raw.indexOf(0, offset)
+    if (end === -1) throw new UserError('Git 日志格式异常。')
+    const value = raw.toString('utf8', offset, end)
+    offset = end + 1
+    return value
+  }
+  while (offset < raw.length) {
+    const token = next().trimStart()
+    if (token[0] === '@') {
+      const meta = {
+        id: token.slice(1),
+        time: Number(next()),
+        author: next(),
+        message: next(),
+        added: 0,
+        edited: 0,
+        removed: 0,
+      }
+      history.push({ meta, updates: [] })
+    } else if (token[0] === ':') {
+      const path = next()
+      if (!isCandidate(path, scope)) continue
+      const [oldMode, newMode, , hash] = token.slice(1).split(' ')
+      if (!regular(oldMode) && !regular(newMode)) continue
+      const change = history[history.length - 1]
+      const id = regular(newMode) ? hash : ''
+      if (id && !generatedPath(path) && !known.has(id)) unchecked.add(id)
+      change.updates.push([path, id])
+    } else if (token) throw new UserError('Git 日志格式异常，请检查 Git 版本。')
+  }
+  // Path rules must not taint a blob reused in a handwritten location.
+  for await (const { id, bytes } of sourceBlobs(dir, [...unchecked], 'headers')) {
+    known.set(id, generatedContent(bytes.toString('utf8', 0, 8192)))
+  }
+  return visibleHistory(history.reverse(), known)
+}
+
+// Replay the *visible* tree before building checkpoints and commit statistics.
+// A path may alternate between handwritten and generated during its lifetime.
+function visibleHistory(history: Change[], generated: Map<string, boolean>) {
+  const visible = new Set<string>()
+  const hidden = new Set<string>()
+  for (const change of history) {
+    const updates: Change['updates'] = []
+    for (const [path, id] of change.updates) {
+      const excluded = id && (generatedPath(path) || generated.get(id))
+      if (excluded) hidden.add(path)
+      else hidden.delete(path)
+      if (id && !excluded) {
+        if (visible.has(path)) change.meta.edited++
+        else change.meta.added++
+        visible.add(path)
+        updates.push([path, id])
+      } else if (visible.delete(path)) {
+        change.meta.removed++
+        updates.push([path, ''])
+      }
+    }
+    change.updates = updates
+    change.excludedGenerated = hidden.size
+  }
+  return history
+}
+
+// Git sends complete blobs. Keep historical reads in bounded batches and only
+// decode a small prefix for classification, even when a branch spans many GiB.
+async function* sourceBlobs(dir: string, ids: string[], mode: 'headers' | 'source') {
+  if (!ids.length) return
+  if (ids.some((id) => !oid.test(id))) throw new Error('Invalid object id')
+  const sizes = (
+    await git(dir, ['cat-file', '--batch-check=%(objecttype) %(objectsize)'], ids.join('\n') + '\n')
+  )
+    .toString()
+    .trimEnd()
+    .split('\n')
+  const batches: string[][] = []
+  let total = 0,
+    batchBytes = 0
+  ids.forEach((id, index) => {
+    const [type, size] = sizes[index].split(' ')
+    if (type !== 'blob' || Number(size) > MAX_BYTES) return
+    total += Number(size)
+    if (!batches.length || batchBytes + Number(size) > 8 * MAX_BYTES || batches.at(-1)!.length >= 4096) {
+      batches.push([])
+      batchBytes = 0
+    }
+    batchBytes += Number(size)
+    batches.at(-1)!.push(id)
+  })
+  if (mode === 'source' && total > 96 * MAX_BYTES)
+    throw new UserError('当前版本的源码超过 96 MiB，请指定较小的目录。')
+  for (const batch of batches) {
+    const buf = await git(dir, ['cat-file', '--batch'], batch.join('\n') + '\n')
+    let offset = 0
+    for (const id of batch) {
+      const end = buf.indexOf(10, offset)
+      const [hash, type, size] = buf.toString('ascii', offset, end).split(' ')
+      if (hash !== id || type !== 'blob') throw new UserError('本地缺少部分 Git 对象。')
+      const bytes = buf.subarray(end + 1, end + 1 + Number(size))
+      if (!bytes.includes(0)) yield { id, bytes }
+      offset = end + 2 + Number(size)
+    }
+  }
+}
+
+export async function readBlobs(dir: string, ids: string[]) {
+  const data = new Map<string, string>()
+  for await (const { id, bytes } of sourceBlobs(dir, ids, 'source')) data.set(id, bytes.toString('utf8'))
+  return data
+}
+
+export async function localProject(path: string, folder = ''): Promise<Project> {
+  if (!path.trim()) throw new UserError('请输入本地仓库路径。')
+  const expanded = path.trim().replace(/^~(?=\/)/, homedir())
+  if (!isAbsolute(expanded)) throw new UserError('请填写绝对路径，例如 /Users/me/project。')
+  const dir = await realpath(expanded).catch(() => '')
+  if (!dir || !(await stat(dir)).isDirectory()) throw new UserError('找不到该目录，请检查路径和访问权限。')
+  const scope = folder
+    .trim()
+    .replace(/^\.?\//, '')
+    .replace(/\/+$/, '')
+  if (scope.split('/').includes('..') || scope.includes('\0'))
+    throw new UserError('源码目录应为仓库内的相对路径。')
+  const bare = (await git(dir, ['rev-parse', '--is-bare-repository'])).toString().trim() === 'true'
+  const root = bare ? dir : (await git(dir, ['rev-parse', '--show-toplevel'])).toString().trim()
+  const refs = (
+    await git(root, [
+      'for-each-ref',
+      '--sort=-committerdate',
+      '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(symref)',
+      'refs/heads',
+      'refs/remotes',
+    ])
+  ).toString()
+  const branches = new Map<string, string>()
+  let current = ''
+  for (const row of refs.split('\n')) {
+    const [ref, hash, star, symbolic] = row.split('\0')
+    if (!ref || symbolic || !oid.test(hash)) continue
+    const remote = ref.startsWith('refs/remotes/')
+    const short = ref.replace(/^refs\/(heads|remotes)\//, '')
+    branches.set(remote ? 'remotes/' + short : short, hash)
+    if (star === '*') current = short
+  }
+  if (!current) {
+    const head = (await git(root, ['rev-parse', '--verify', 'HEAD']).catch(() => '')).toString().trim()
+    if (oid.test(head)) {
+      current = 'HEAD · ' + head.slice(0, 7)
+      branches.set(current, head)
+    }
+  }
+  if (!branches.size) throw new UserError('这个仓库还没有提交，请在首次提交后再打开。')
+  const shallow = (await git(root, ['rev-parse', '--is-shallow-repository'])).toString().trim() === 'true'
+  const generated = new Map<string, boolean>()
+  return {
+    name: basename(root).replace(/\.git$/, ''),
+    current: current || [...branches.keys()][0],
+    branches,
+    shallow,
+    scope,
+    demo: false,
+    history: (head) => readHistory(root, head, scope, generated),
+    blobs: (ids) => readBlobs(root, ids),
+  }
+}
+
+export function applyChange(tree: Map<string, string>, change: Change) {
+  for (const [path, id] of change.updates) {
+    if (id) tree.set(path, id)
+    else tree.delete(path)
+  }
+}
+
+/** Store a sparse index rather than a full file tree for every single commit. */
+export class Timeline {
+  changes: Change[]
+  private checkpoints = new Map<number, Map<string, string>>()
+  private last = -1
+  private tree = new Map<string, string>()
+
+  constructor(changes: Change[]) {
+    if (!changes.length) throw new UserError('没有找到该分支或目录的提交。')
+    this.changes = changes
+    const tree = new Map<string, string>()
+    this.checkpoints.set(-1, new Map())
+    const step = Math.max(128, Math.ceil(changes.length / 48))
+    changes.forEach((entry, i) => {
+      applyChange(tree, entry)
+      if (i % step === step - 1) this.checkpoints.set(i, new Map(tree))
+    })
+  }
+
+  at(index: number) {
+    if (!Number.isInteger(index) || index < 0 || index >= this.changes.length)
+      throw new UserError('提交编号不存在。')
+    let start = -1
+    for (const key of this.checkpoints.keys()) if (key <= index) start = key
+    if (this.last > index || this.last < start) {
+      this.last = start
+      this.tree = new Map(this.checkpoints.get(start))
+    }
+    while (this.last < index) applyChange(this.tree, this.changes[++this.last])
+    return new Map(this.tree)
+  }
+}

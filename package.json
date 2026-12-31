@@ -1,0 +1,38 @@
+{
+  "name": "git-city",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Turn local Git history into an explorable 3D city.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "node server/index.ts --dev",
+    "start": "node server/index.ts",
+    "build": "npm run check && vite build",
+    "check": "tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "node --test tests/*.test.ts",
+    "test:browser": "npm run build && node --test tests/browser/*.test.ts",
+    "demo:pack": "node scripts/pack-demo.ts"
+  },
+  "dependencies": {
+    "highlight.js": "^11.11.1",
+    "lucide-react": "^0.577.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "three": "~0.180.0",
+    "typescript": "~5.9.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/three": "~0.180.0",
+    "playwright-core": "^1.65.1",
+    "prettier": "^3.8.1",
+    "vite": "^7.3.0"
+  }
+}

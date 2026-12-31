@@ -1,0 +1,91 @@
+/** Data shared by the local Git reader and the canvas. All paths use Git's '/' separator. */
+export interface Commit {
+  id: string
+  time: number
+  author: string
+  message: string
+  added: number
+  edited: number
+  removed: number
+}
+
+export interface Revision {
+  name: string
+  branch: string
+  branches: string[]
+  scope: string
+  demo: boolean
+  session: string
+  commits: Commit[]
+  shallow: boolean
+  canPickDirectory: boolean
+}
+
+export interface SourceFile {
+  path: string
+  hash: string
+  language: string
+  lines: number
+}
+
+export interface Connection {
+  from: string
+  to: string
+  kind: 'call' | 'import'
+  names: string[]
+}
+
+export interface Edit {
+  path: string
+  kind: 'add' | 'edit' | 'remove'
+}
+
+export interface FileChange {
+  index: number
+  kind: Edit['kind']
+}
+
+export interface Snapshot {
+  index: number
+  files: SourceFile[]
+  links: Connection[]
+  excludedGenerated: number
+  skipped: number
+  edits: Edit[]
+}
+
+export interface OutlineItem {
+  name: string
+  line: number
+  kind: 'function' | 'class' | 'type'
+}
+
+export interface DocumentContent {
+  content: string
+  outline: OutlineItem[]
+  occurrences: { target: string; name: string; line: number }[]
+}
+
+export type OpenOptions = {
+  path?: string
+  scope?: string
+  branch?: string
+  session?: string
+  demo?: boolean
+}
+
+export function folder(file: string): string {
+  const slash = file.lastIndexOf('/')
+  return slash === -1 ? '.' : file.slice(0, slash)
+}
+
+export function base(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1)
+}
+
+export function lineCount(code: string): number {
+  if (code.length === 0) return 0
+  let n = code.endsWith('\n') ? 0 : 1
+  for (let i = 0; i < code.length; i++) if (code.charCodeAt(i) === 10) n++
+  return n
+}
