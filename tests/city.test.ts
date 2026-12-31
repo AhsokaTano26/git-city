@@ -96,6 +96,29 @@ test('routed links go to the actual front doors and stay within connected street
   }
 })
 
+test('routes from interleaved streets keep link order and the same paths in either query order', () => {
+  const list = files(1008, 45)
+  const plan = new Atlas(list).build(list)
+  const links = list.flatMap((item, i) =>
+    [17, 149, 513].map((step) => ({
+      from: item.path,
+      to: list[(i + step) % list.length].path,
+      kind: step === 17 ? ('import' as const) : ('call' as const),
+      names: ['x'],
+    })),
+  )
+  const forward = routes(plan, links)
+  const reversed = routes(plan, [...links].reverse()).reverse()
+  assert.equal(forward.length, links.length)
+  for (const [i, route] of forward.entries()) {
+    assert.equal(route.link, links[i])
+    assert.deepEqual(route.points, reversed[i].points)
+  }
+  const removed = { ...links[0], to: 'retired.js' }
+  assert.deepEqual(routes(plan, [links[2], removed, links[0]]), [forward[2], forward[0]])
+  assert.deepEqual(routes(plan, []), [])
+})
+
 test('metro overview only uses real imports and keeps distinct pairs of districts', () => {
   const list = files(83, 9)
   const plan = new Atlas(list).build(list)

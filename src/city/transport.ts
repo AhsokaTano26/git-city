@@ -20,89 +20,126 @@ export interface Route {
   style: number
 }
 const nodeId = (x: number, z: number) => x + ',' + z
-const intersection = (id: string) => {
-  const [i, j] = id.split(',').map(Number)
-  return { x: PITCH * i - HALF, z: PITCH * j - HALF }
-}
 
 export function routes(plan: Plan, links: Connection[]): Route[] {
-  const graph = new Map<string, Set<string>>()
-  function connect(a: string, b: string) {
-    if (!graph.has(a)) graph.set(a, new Set())
-    if (!graph.has(b)) graph.set(b, new Set())
-    graph.get(a)!.add(b)
-    graph.get(b)!.add(a)
+  if (!links.length) return []
+  // Number each junction once. Preserve street insertion order so equally
+  // short routes choose the same bridges at every playback speed.
+  const ids = new Map<string, number>()
+  const corners: Point[] = []
+  const graph: number[][] = []
+  function corner(i: number, j: number) {
+    const key = nodeId(i, j)
+    const old = ids.get(key)
+    if (old !== undefined) return old
+    const index = graph.length
+    ids.set(key, index)
+    graph.push([])
+    corners.push({ x: PITCH * i - HALF, z: PITCH * j - HALF })
+    return index
+  }
+  function connect(a: number, b: number) {
+    if (graph[a].includes(b)) return
+    graph[a].push(b)
+    graph[b].push(a)
   }
   for (const { i, j, canal, crossing } of plan.blocks.values()) {
     if (canal) {
-      if (crossing) connect(nodeId(i, j), nodeId(i, j + 1))
+      if (crossing) connect(corner(i, j), corner(i, j + 1))
       continue
     }
     for (const s of [0, 1]) {
-      connect(nodeId(i, j + s), nodeId(i + 1, j + s))
-      connect(nodeId(i + s, j), nodeId(i + s, j + 1))
+      connect(corner(i, j + s), corner(i + 1, j + s))
+      connect(corner(i + s, j), corner(i + s, j + 1))
     }
   }
 
-  const cached = new Map<string, Map<string, string>>()
-  function shortest(from: string, to: string) {
-    let parent = cached.get(from)
-    if (!parent) {
-      parent = new Map([[from, '']])
-      const queue = [from]
-      for (let i = 0; i < queue.length; i++) {
-        for (const id of graph.get(queue[i]) ?? []) {
-          if (parent.has(id)) continue
-          parent.set(id, queue[i])
-          queue.push(id)
-        }
-      }
-      if (cached.size > 160) cached.delete(cached.keys().next().value!)
-      cached.set(from, parent)
-    }
-    const path: string[] = []
-    for (let id = to; id; id = parent.get(id)!) path.push(id)
-    return path.reverse()
-  }
   const address = (s: Site) => {
     const j = s.block.j + Number(s.front === 1)
+    const entry = { x: s.x, z: s.block.z + s.front * HALF }
+    const ends = [corner(s.block.i, j), corner(s.block.i + 1, j)]
     return {
+      style: s.style,
       door: { x: s.x, z: s.z + s.front * (s.d / 2 + 0.31) },
-      entry: { x: s.x, z: s.block.z + s.front * HALF },
-      ends: [nodeId(s.block.i, j), nodeId(s.block.i + 1, j)],
+      entry,
+      ends,
+      offset: ends.map((id) => Math.sqrt(dist2(corners[id], entry))),
     }
   }
-  const result: Route[] = []
-  for (const link of links) {
-    const from = plan.sites.get(link.from),
-      to = plan.sites.get(link.to)
-    if (!from || !to) continue
-    const src = address(from),
-      dst = address(to)
-    let route: Point[] = []
-    if (src.ends[0] !== dst.ends[0]) {
-      let min = Infinity
-      for (const start of src.ends)
-        for (const end of dst.ends) {
-          const ids = shortest(start, end)
-          const len =
-            (ids.length - 1) * PITCH +
-            Math.sqrt(dist2(intersection(start), src.entry)) +
-            Math.sqrt(dist2(intersection(end), dst.entry))
-          if (len < min) {
-            min = len
-            route = ids.map(intersection)
-          }
+  type Door = ReturnType<typeof address>
+  const doors = new Map<string, Door>()
+  const streets = new Map<number, { index: number; src: Door; dst: Door }[]>()
+  for (const [path, site] of plan.sites) doors.set(path, address(site))
+  for (const [index, link] of links.entries()) {
+    const src = doors.get(link.from),
+      dst = doors.get(link.to)
+    if (!src || !dst) continue
+    const start = src.ends[0]
+    if (!streets.has(start)) streets.set(start, [])
+    streets.get(start)!.push({ index, src, dst })
+  }
+
+  // All doors on the same stretch of road share two starting junctions.
+  // Two reusable breadth-first trees suffice even for thousands of links.
+  const queue = new Int32Array(graph.length)
+  const trees = [0, 1].map(() => ({
+    parent: new Int32Array(graph.length),
+    steps: new Int32Array(graph.length),
+  }))
+  function shortest(from: number, { parent, steps }: (typeof trees)[number]) {
+    steps.fill(-1)
+    steps[from] = 0
+    parent[from] = -1
+    queue[0] = from
+    let size = 1
+    for (let head = 0; head < size; head++) {
+      const current = queue[head]
+      for (const next of graph[current]) {
+        if (steps[next] !== -1) continue
+        parent[next] = current
+        steps[next] = steps[current] + 1
+        queue[size++] = next
+      }
+    }
+  }
+  const result = new Array<Route>(links.length)
+  for (const group of streets.values()) {
+    let ready = false
+    for (const { index, src, dst } of group) {
+      const route: Point[] = []
+      if (src.ends[0] !== dst.ends[0]) {
+        if (!ready) {
+          for (let i = 0; i < 2; i++) shortest(src.ends[i], trees[i])
+          ready = true
         }
+        let min = Infinity,
+          first = 0,
+          end = -1
+        for (let i = 0; i < 2; i++)
+          for (let j = 0; j < 2; j++) {
+            const count = trees[i].steps[dst.ends[j]]
+            if (count < 0) continue
+            const len = count * PITCH + src.offset[i] + dst.offset[j]
+            if (len < min) {
+              min = len
+              first = i
+              end = dst.ends[j]
+            }
+          }
+        if (end === -1) continue
+        for (let id = end; id !== -1; id = trees[first].parent[id]) route.push(corners[id])
+        route.reverse()
+      }
+      const points = [src.door, src.entry, ...route, dst.entry, dst.door]
+      result[index] = {
+        link: links[index],
+        points: points.filter((p, i) => !i || dist2(p, points[i - 1]) > 0.001),
+        style: src.style,
+      }
     }
-    const points = [src.door, src.entry, ...route, dst.entry, dst.door]
-    result.push({
-      link,
-      points: points.filter((p, i) => !i || dist2(p, points[i - 1]) > 0.001),
-      style: from.style,
-    })
   }
-  return result
+  // Restore the original link order for labels and animated traffic.
+  return result.filter(Boolean)
 }
 
 /** Pick representative imports between busy districts. Favor street segments that
