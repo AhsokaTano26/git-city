@@ -161,7 +161,7 @@ export default function Reader({
   const [sidebar, setSidebar] = useState(false)
   const [line, setLine] = useState(0)
   const [floor, setFloor] = useState(1)
-  const guide = directory(frame.files)
+  const guide = directory(frame.files, frame.theme)
   const address = guide.byPath.get(file.path)!
   const site = engine?.plan?.sites.get(file.path)
   const floors = site

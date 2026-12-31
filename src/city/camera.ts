@@ -20,6 +20,7 @@ const vec = new T.Vector3()
 // Test rays to the portico, the wings and the open plaza before choosing a
 // bearing. Neighbour heights change across commits, even at fixed addresses.
 export function landmarkView(plan: Plan, site: Site, range: number) {
+  if (site.front < 0) return { yaw: Math.PI + 0.18, pitch: 0.47 }
   const top = silhouette(site)
   const center = new T.Vector3(site.x, top * 0.419, site.z + 1.06)
   const targets = [
@@ -269,7 +270,7 @@ export class CameraRig {
     const width = this.bottomPanel ? w : w - Math.min(380, Math.max(315, w * 0.245))
     const range = Math.max(((top + 4.69) * h) / available, (14.1 * h) / Math.max(168, width)) * 3.08
     const previous = this.pitch
-    this.focus({ x: site.x, z: site.z + 1.06 }, top * 0.419, range, true)
+    this.focus({ x: site.x, z: site.z + (site.compact ? 0.47 : 1.06) * site.front }, top * 0.419, range, true)
     this.pitch = previous
     this.landmark = site.file.path
     this.orientation = landmarkView(this.plan, site, this.zoom)

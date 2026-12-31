@@ -57,7 +57,7 @@ function App() {
   const [entering, setEntering] = useState(false)
   const [localPath, setLocalPath] = useState('')
   const pendingSelection = useRef<{ index: number; path: string } | null>(null)
-  const guide = frame && directory(frame.files)
+  const guide = frame && directory(frame.files, frame.theme)
   const file = frame?.files.find((f) => f.path === selected)
   const panel = !!(file || district)
   const closePopup = () => {

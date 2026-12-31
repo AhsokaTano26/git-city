@@ -9,7 +9,10 @@ export interface Commit {
   removed: number
 }
 
+export type Theme = 'auto' | 'general' | 'harbor'
+
 export interface Revision {
+  theme?: Theme
   name: string
   branch: string
   branches: string[]
@@ -22,6 +25,7 @@ export interface Revision {
 }
 
 export interface SourceFile {
+  parcel?: Parcel
   path: string
   hash: string
   language: string
@@ -30,6 +34,14 @@ export interface SourceFile {
   entry?: boolean
   /** A repository path is never rewritten for history or source requests. */
   relative?: string
+  incoming?: number
+}
+
+export interface Parcel {
+  i: number
+  j: number
+  lot: number
+  born: number
 }
 
 export interface Connection {
@@ -52,6 +64,8 @@ export interface FileChange {
 }
 
 export interface Snapshot {
+  vacant?: Parcel[]
+  theme?: Theme
   index: number
   files: SourceFile[]
   links: Connection[]
@@ -74,6 +88,7 @@ export interface DocumentContent {
 }
 
 export type OpenOptions = {
+  theme?: Theme
   path?: string
   scope?: string
   branch?: string

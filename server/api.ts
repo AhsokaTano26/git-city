@@ -28,6 +28,8 @@ async function readRequest(req: IncomingMessage): Promise<Input> {
   for (const key of ['path', 'scope', 'branch', 'session']) {
     if (data[key] !== undefined && typeof data[key] !== 'string') throw new UserError('参数格式不正确。')
   }
+  if (data.theme !== undefined && !['auto', 'general', 'harbor'].includes(data.theme))
+    throw new UserError('未识别的城市主题。')
   return data
 }
 
@@ -53,12 +55,13 @@ export function api(initialPath?: string) {
     }
     if (url === '/api/open') {
       const path = data.path ?? initialPath
-      const project = data.session
-        ? getSession(data.session).project
+      const previous = data.session ? getSession(data.session) : undefined
+      const project = previous
+        ? previous.project
         : data.demo || path === undefined
           ? await demoProject()
           : await localProject(path, data.scope)
-      const city = await City.open(project, data.branch)
+      const city = await City.open(project, data.branch, data.theme ?? previous?.revision.theme)
       const revision = city.revision
       // Open the built-in tour at the 4.4.0 release, with room to explore in both directions.
       const tour =

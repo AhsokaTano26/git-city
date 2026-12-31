@@ -122,6 +122,13 @@ function parseScript(path: string, source: string, out: Parsed) {
   }
   const exported = (value: ts.Expression, key: string) => {
     if (ts.isIdentifier(value)) out.exports.set(key, value.text)
+    if (ts.isObjectLiteralExpression(value) && key === 'default') {
+      for (const prop of value.properties) {
+        if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.initializer)) {
+          out.exports.set('default.' + name(prop.name), prop.initializer.text)
+        }
+      }
+    }
     if (ts.isFunctionExpression(value) || ts.isArrowFunction(value) || ts.isClassExpression(value)) {
       const symbol = name(value.name) || key
       add(symbol, value, ts.isClassExpression(value) ? 'class' : 'function')
@@ -192,6 +199,26 @@ function parseScript(path: string, source: string, out: Parsed) {
       if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) add(name(node.name), node)
       if (
         init &&
+        ts.isVariableDeclaration(node) &&
+        ts.isVariableStatement(node.parent.parent) &&
+        node.parent.parent.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+      ) {
+        const unwrap = (value: ts.Expression) => {
+          while (ts.isParenthesizedExpression(value)) value = value.expression
+          return value
+        }
+        const initializer = unwrap(init)
+        const factory = ts.isCallExpression(initializer) ? unwrap(initializer.expression) : null
+        if (
+          (ts.isPropertyAccessExpression(init) &&
+            ts.isIdentifier(init.expression) &&
+            init.expression.text === 'Math') ||
+          (factory && (ts.isFunctionExpression(factory) || ts.isArrowFunction(factory)))
+        )
+          add(name(node.name), node)
+      }
+      if (
+        init &&
         ts.isCallExpression(init) &&
         ts.isIdentifier(init.expression) &&
         init.expression.text === 'require' &&
@@ -228,7 +255,16 @@ function parseScript(path: string, source: string, out: Parsed) {
         ts.isIdentifier(callee.expression) &&
         !shadowed(node, callee.expression.text)
       ) {
-        out.calls.push({ name: callee.name.text, receiver: callee.expression.text, line: line(node) })
+        const fn = callee.name.text
+        const invoked =
+          fn === 'call' ||
+          fn === 'apply' ||
+          (fn === 'bind' && ts.isCallExpression(node.parent) && node.parent.expression === node)
+        out.calls.push(
+          invoked
+            ? { name: callee.expression.text, receiver: '', line: line(node) }
+            : { name: fn, receiver: callee.expression.text, line: line(node) },
+        )
       }
     }
     ts.forEachChild(node, walk)
@@ -463,7 +499,12 @@ export function connect(
       if (binding) {
         for (const candidate of binding.targets) {
           const direct = !receiver && ['default', '*'].includes(binding.imported)
-          const definition = (direct && forwarded(candidate, 'default')) || forwarded(candidate, imported)
+          const property =
+            receiver &&
+            binding.imported === 'default' &&
+            parsed.get(candidate)?.exports.get('default.' + name)
+          const definition =
+            (direct && forwarded(candidate, 'default')) || forwarded(candidate, property || imported)
           if (definition) {
             target = definition.path
             member = definition.symbol

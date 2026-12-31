@@ -11,7 +11,7 @@ import {
   Github,
   Search,
 } from 'lucide-react'
-import type { OpenOptions, Revision, Snapshot } from '../../shared/model.ts'
+import type { OpenOptions, Revision, Snapshot, Theme } from '../../shared/model.ts'
 import { base, folder } from '../../shared/model.ts'
 import { date, post } from '../client.ts'
 import type { RepositoryState } from '../client.ts'
@@ -30,6 +30,7 @@ export function RepoDialog({
   localPath: string
 }) {
   const [path, setPath] = useState(localPath)
+  const [theme, setTheme] = useState<Theme>(app.view?.revision.theme ?? 'auto')
   const [scope, setScope] = useState(app.view?.revision.demo ? '' : (app.view?.revision.scope ?? ''))
   const [picking, setPicking] = useState(false)
   const pick = async () => {
@@ -48,7 +49,7 @@ export function RepoDialog({
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          submit({ path, scope })
+          submit({ path, scope, theme })
         }}
       >
         <label htmlFor="git-path">本地 Git 仓库</label>
@@ -84,6 +85,14 @@ export function RepoDialog({
           autoComplete="off"
           placeholder="例如 src 或 packages/core"
         />
+        <div className="theme-row">
+          <label htmlFor="theme">城市主题</label>
+          <select id="theme" value={theme} onChange={(e) => setTheme(e.target.value as Theme)}>
+            <option value="auto">自动识别</option>
+            <option value="general">通用城市</option>
+            <option value="harbor">江港 · 校园服务</option>
+          </select>
+        </div>
         <p>只读取本地 Git 已提交的版本。不会上传源码、切换工作区或运行仓库中的程序。</p>
         {app.error && (
           <p role="alert" className="error-text">
@@ -170,7 +179,7 @@ export function SearchDialog({
   const [query, setQuery] = useState('')
   const [current, setCurrent] = useState(0)
   const results = useRef<HTMLDivElement>(null)
-  const guide = directory(frame.files)
+  const guide = directory(frame.files, frame.theme)
   const list = useMemo(() => {
     const q = query.trim().toLowerCase()
     const order = new Map(guide.places.map(({ path }, i) => [path, i]))
@@ -406,7 +415,9 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
           <dd>旋转 / 平移地图，滚轮缩放。触屏用双指缩放和平移。</dd>
           <dt>单击 / 双击建筑</dt>
           <dd>查看关联 / 进入建筑，阅读当前提交的文件。</dd>
-          {!!directory(frame.files).places.length && (
+          <dt>街址与历史</dt>
+          <dd>文件在存续期间地址固定。空地上短暂保留拆除后的地基，后续新楼可以使用这块地。</dd>
+          {!!directory(frame.files, frame.theme).places.length && (
             <>
               <dt>城市地标</dt>
               <dd>
@@ -438,11 +449,16 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
         <p>
           每个有源码的目录对应一个街区，楼高随文件行数增长。点「图层」可切到白天，也能隐藏行人和车船。桥上的电车是街景的一部分。黄色虚线表示跨文件调用，彩色地铁表示模块依赖。选择建筑查看进出连接，悬停关联文件追踪单条路径。「透视全部线路」淡化楼体并透视地下线路。静态分析可能遗漏动态调用、路径别名和外部依赖。
         </p>
+        <p>
+          Go
+          地铁按来源文件和导入包合并，每个包选择一个文件作为站点。调用道路连接到函数声明所在的文件。按目录或语法特征匹配的关系会标为「推测」。
+        </p>
         <h3>当前数据</h3>
         <p>
           {revision.name} · {revision.branch} · {revision.scope || '整个仓库'} ·{' '}
           {revision.commits.length.toLocaleString()} 次提交{revision.shallow ? '（浅克隆，仅本地历史）' : ''}
-          。时间按 UTC 显示。
+          。时间按 UTC 显示。当前主题为
+          {directory(frame.files, frame.theme).theme === 'harbor' ? '江港 · 校园服务' : '通用城市'}。
           {frame.excludedGenerated > 0
             ? '当前版本已排除 ' + frame.excludedGenerated.toLocaleString() + ' 个自动生成的文件。'
             : '自动生成的文件不计入城市统计。'}

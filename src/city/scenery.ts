@@ -192,7 +192,7 @@ export function landscape(plan: Plan, material: T.Material, lod: number) {
         if (!withNeighbor(block, dx, dz)) {
           coast(block, dx, dz, pavement, g, seed + dx * 123 + dz * 387, lod, plan)
         }
-      if (block.landmark) {
+      if (block.plaza) {
         plaza(g, block, seed, lod)
         if (block.landmark === 'station' && lod < 2) {
           const coach = tram().mesh(material)
@@ -218,6 +218,17 @@ export function landscape(plan: Plan, material: T.Material, lod: number) {
               const px = x + a * LOT,
                 pz = z + b * LOT
               if (occupied.has(px + ',' + pz)) continue
+              const lot = Number(a > 0) * 2 + Number(b > 0)
+              if ((block.vacant ?? 0) & (1 << lot)) {
+                // Demolished lots keep a low masonry footing and two survey stakes.
+                g.plane(px, GROUND + 0.013, pz, 4.32, 4.18, '#8c7e68')
+                for (const direction of [-1, 1]) {
+                  g.box(px + direction * 1.64, GROUND + 0.062, pz, 0.18, 0.12, 3.4, '#ac9e86')
+                  g.box(px, GROUND + 0.052, pz + direction * 1.62, 3.33, 0.1, 0.16, '#c6b795')
+                  g.box(px + direction * 1.84, GROUND + 0.23, pz + 1.84 * b, 0.11, 0.46, 0.11, '#ca6f36')
+                }
+                continue
+              }
               // Vacant, buildable sites remain green until a file appears.
               g.plane(px, GROUND + 0.011, pz, 4.22, 4.29, '#638052')
               g.plane(px, GROUND + 0.014, pz, 0.68, 4.3, '#a78f72')

@@ -83,7 +83,7 @@ export class StreetDetail {
     for (let x = i - 2; x <= i + 2; x++)
       for (let z = j - 2; z <= j + 2; z++) {
         const b = plan.blocks.get(blockId(x, z))
-        if (!b || b.canal || b.park || b.landmark) continue
+        if (!b || b.canal || b.park || b.plaza) continue
         utilities(props, b)
         if (lod !== 2) continue
         streets(b, props, props, 0, true)

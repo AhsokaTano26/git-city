@@ -15,7 +15,7 @@ import {
 import type { Snapshot, SourceFile } from '../../shared/model.ts'
 import { base, folder } from '../../shared/model.ts'
 import { IconButton, PlaceSymbol } from './Primitives.tsx'
-import { directory, places } from '../city/roles.ts'
+import { directory } from '../city/roles.ts'
 import { date } from '../client.ts'
 
 export function DistrictPanel({
@@ -79,7 +79,7 @@ export function Inspector({
   const linked = frame.links.filter((l) => l.to === file.path || l.from === file.path)
   const calls = linked.filter((l) => l.kind === 'call'),
     imports = linked.filter((l) => l.kind === 'import')
-  const guide = directory(frame.files)
+  const guide = directory(frame.files, frame.theme)
   const use = guide.byPath.get(file.path)!
   const hall = use.landmark === 'hall'
   const connected = new Set(linked.map((l) => (l.to === file.path ? l.from : l.to)))
@@ -123,7 +123,7 @@ export function Inspector({
           (use.landmark || use.purpose !== 'office') && (
             <>
               <i />
-              {use.landmark ? places[use.landmark].zone : use.name}
+              {use.landmark ? use.zone : use.name}
             </>
           )
         )}

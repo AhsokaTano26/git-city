@@ -6,6 +6,8 @@ import { connect, parseFile } from './analysis.ts'
 import type { Parsed } from './analysis.ts'
 import { randomUUID } from 'node:crypto'
 import { boundedSet } from '../shared/cache.ts'
+import type { Theme } from '../shared/model.ts'
+import { Parcels, maxBuildings } from '../shared/parcels.ts'
 
 interface Analyzed {
   snapshot: Snapshot
@@ -13,6 +15,7 @@ interface Analyzed {
 }
 
 export class City {
+  private parcels: Parcels
   timeline: Timeline
   revision: Revision
   project: Project
@@ -20,16 +23,18 @@ export class City {
   private recent = new Map<number, Analyzed>()
   private pending = new Map<number, Promise<Analyzed>>()
 
-  static async open(project: Project, branch = project.current) {
+  static async open(project: Project, branch = project.current, theme: Theme = 'auto') {
     const hash = project.branches.get(branch)
     if (!hash) throw new UserError('找不到该分支。')
-    return new City(project, branch, new Timeline(await project.history(hash)))
+    return new City(project, branch, new Timeline(await project.history(hash)), theme)
   }
 
-  private constructor(project: Project, branch: string, timeline: Timeline) {
+  private constructor(project: Project, branch: string, timeline: Timeline, theme: Theme) {
     this.project = project
     this.timeline = timeline
+    this.parcels = new Parcels(timeline.changes, project.demo ? '' : project.scope)
     this.revision = {
+      theme,
       session: randomUUID(),
       demo: project.demo,
       scope: project.scope,
@@ -65,7 +70,7 @@ export class City {
       path,
       kind: !id ? 'remove' : previous?.has(path) ? 'edit' : 'add',
     }))
-    if (tree.size > 4000)
+    if (tree.size > maxBuildings)
       throw new UserError(
         `此版本包含 ${tree.size.toLocaleString()} 个源码文件，请在「源码目录」中指定子目录（每次最多 4,000 栋）。`,
       )
@@ -98,15 +103,29 @@ export class City {
       }
       const info = parsed.get(path)
       if (!info) throw new UserError('该提交缺少源码对象，无法完整显示。')
-      const item: SourceFile = { path, hash, lines: info.lines, language: language(path)! }
+      const item: SourceFile = {
+        path,
+        hash,
+        lines: info.lines,
+        language: language(path)!,
+        parcel: this.parcels.at(path, index),
+      }
       if (info.go) item.entry = !info.go.toolOnly && info.go.pkg === 'main' && info.go.functions.has('main')
       else if (config?.entries.has(path)) item.entry = true
       if (!this.project.demo && this.project.scope) item.relative = path.slice(this.project.scope.length + 1)
       files.push(item)
     }
     const { links, occurrences } = connect(files, parsed, config?.modules)
+    const inbound = new Map<string, Set<string>>()
+    for (const { from, to } of links) {
+      if (!inbound.has(to)) inbound.set(to, new Set())
+      inbound.get(to)!.add(from)
+    }
+    for (const file of files) if (inbound.has(file.path)) file.incoming = inbound.get(file.path)!.size
     return {
       snapshot: {
+        theme: this.revision.theme,
+        vacant: this.parcels.vacant(index, files),
         index,
         files,
         links,

@@ -28,8 +28,20 @@ export function silhouette(s: Site) {
     post: 2.13,
     registry: 1.19,
     forum: 1.38,
+    market: 1.72,
+    bureau: 1.49,
+    records: 1.2,
   }
-  return s.height + (s.use.landmark ? extra[s.use.landmark] : s.use.purpose === 'lab' ? 1.12 : 0.36)
+  return (
+    s.height +
+    (s.use.landmark
+      ? extra[s.use.landmark]
+      : s.use.purpose === 'lab'
+        ? 1.12
+        : s.use.purpose === 'contract'
+          ? 0.89
+          : 0.36)
+  )
 }
 
 export function plaque(s: Site) {
@@ -38,8 +50,8 @@ export function plaque(s: Site) {
     y: hall
       ? Math.min(3.85, Math.max(1.75, s.height - 0.4))
       : Math.min(1.89, Math.max(1.36, s.height * 0.63)),
-    w: hall ? 3.34 : 3.08,
-    z: s.d / 2 + (hall ? 1.03 : 0.65),
+    w: (hall ? 3.34 : 3.08) * (s.compact ? s.w / (hall ? 8.56 : 7.82) : 1),
+    z: s.d / 2 + (hall ? 1.03 : 0.65) * (s.compact ? s.d / 4.7 : 1),
   }
 }
 
@@ -279,6 +291,9 @@ const finishes = {
   registry: ['#a7b9b8', '#2a5c76'],
   post: ['#c7794d', '#265f54'],
   radio: ['#c2ad92', '#884739'],
+  market: ['#c9ad7b', '#3a6c62'],
+  bureau: ['#c5c3a1', '#415957'],
+  records: ['#b39475', '#623e41'],
 } as const
 
 /** All four elevations have windows, including the back seen from the opposite bank. */
@@ -521,10 +536,80 @@ function assembly(g: Batch, s: Site) {
   }
 }
 
-export function civicBuilding(s: Site, lod: number, floors: number) {
+// A trading hall with a glazed lantern and portico, an archive with north-facing
+// skylights, and a smaller civic service office with a raised rooftop garden.
+function exchange(g: Batch, s: Site) {
+  const { height: h, w, d } = s
+  hip(g, 0, h, 0, w + 0.38, d + 0.45, 0.96, copper, 0.69)
+  g.box(0, h + 1, 0, 4.65, 0.64, 1.43, lit('#f2b469', 0.67))
+  for (let k = -4; k <= 4; k++) g.box(k * 0.54, h + 1, 0, 0.089, 0.71, 1.58, lead)
+  hip(g, 0, h + 1.29, 0, 4.99, 1.72, 0.38, '#416d69')
+  for (const side of signs)
+    for (const dx of [1.92, 2.72, 3.52]) {
+      g.post(dx * side, 0, d / 2 + 0.53, 0.164, 0.137, h, ivory, 8)
+      for (const y of [0.09, h - 0.16]) g.box(dx * side, y, d / 2 + 0.53, 0.47, 0.18, 0.47, limestone)
+    }
+  g.box(0, h - 0.056, d / 2 + 0.41, w, 0.29, 0.98, limestone)
+  const z = d / 2 + 0.91
+  g.face([-3.89, h + 0.08, z], [3.89, h + 0.08, z], [0, h + 1.2, z], null, ivory)
+  for (const side of signs) g.beam([3.92 * side, h + 0.09, z], [0, h + 1.24, z], 0.11, copper)
+  g.box(0, h + 0.52, z + 0.05, 0.471, 0.47, 0.09, brass)
+}
+
+function archive(g: Batch, s: Site) {
+  const { height: h, w, d } = s
+  for (const side of signs) {
+    const x = side * (w / 2 - 0.46)
+    g.box(x, h / 2, d / 2 + 0.14, 0.76, h + 0.31, 0.51, limestone)
+    for (const dx of [-0.16, 0, 0.16]) g.box(x + dx, h / 2, d / 2 + 0.411, 0.066, h, 0.065, umber)
+    g.box(x, h + 0.21, d / 2 + 0.13, 0.95, 0.156, 0.69, lead)
+  }
+  for (let k = -2; k <= 2; k++) {
+    const x = k * 1.4
+    g.box(x, h + 0.27, 0, 1.17, 0.54, 3.61, '#773e34')
+    g.box(x, h + 0.66, 0, 0.92, 0.285, 3.28, lit('#89c0b6', 0.34))
+    hip(g, x, h + 0.809, 0, 1.17, 3.56, 0.32, lead, 0.58)
+    for (const z of [-1.26, 0, 1.26]) g.box(x, h + 0.72, z, 1.02, 0.38, 0.058, brass)
+  }
+}
+
+function office(g: Batch, s: Site) {
+  const { height: h, d } = s
+  g.box(0, h + 0.36, -0.46, 5.8, 0.69, 2.71, '#57746d')
+  for (let i = -4; i <= 4; i++) g.box(i * 0.608, h + 0.4, 0.921, 0.46, 0.37, 0.078, i % 3 ? glass : light)
+  g.box(0, h + 0.79, -0.46, 6.15, 0.164, 2.99, lead)
+  for (const side of signs) {
+    g.box(side * 2.56, h / 2, d / 2 + 0.11, 1.02, h, 0.28, '#587463')
+    g.box(side * 2.56, h / 2, d / 2 + 0.268, 0.096, h, 0.059, strip)
+    g.box(side * 2.72, h + 0.16, 1.66, 1.74, 0.32, 0.67, '#90593f')
+    for (let k = -1; k <= 1; k++)
+      g.rock(side * 2.72 + k * 0.48, h + 0.462, 1.66, 0.41, 0.38, 0.438, '#548558')
+  }
+  g.post(0, h + 0.87, -0.37, 0.46, 0.36, 0.56, brass, 8)
+}
+
+export function civicBuilding(s: Site, lod: number, floors: number): ReturnType<Batch['geometry']> {
+  // An existing ordinary building can become a package entry when a manifest
+  // changes. Preserve its address, width and door direction in that case.
+  if (s.compact) {
+    const full = { ...s, compact: false, w: s.use.landmark === 'hall' ? 8.56 : 7.82, d: 4.7 }
+    const geometry = civicBuilding(full, lod, floors)
+    geometry.scale(s.w / full.w, 1, s.d / full.d)
+    if (s.front < 0) geometry.rotateY(Math.PI)
+    return geometry
+  }
   const g = new Batch()
   facade(g, s, lod, floors)
   switch (s.use.landmark) {
+    case 'market':
+      exchange(g, s)
+      break
+    case 'records':
+      archive(g, s)
+      break
+    case 'bureau':
+      office(g, s)
+      break
     case 'station':
       concourse(g, s)
       break

@@ -1,29 +1,14 @@
-import { base, folder } from '../../shared/model.ts'
-import type { SourceFile } from '../../shared/model.ts'
+import { entryRank, isTest, neighborhood, purpose } from '../../shared/zoning.ts'
+import type { Purpose } from '../../shared/zoning.ts'
+import type { Snapshot, SourceFile, Theme } from '../../shared/model.ts'
+import { landmarkFor, places, resolveTheme } from './themes.ts'
+import type { Landmark } from './themes.ts'
 
-// Only actual entry points can occupy landmark sites. A test, a client of a
-// service, or e.g. gateway/hertz_handler/clinic is never a second hospital.
-export const places = {
-  hall: { name: '市政厅', zone: '市政广场', style: 4, u: 0, v: 0.23 },
-  station: { name: '交通总站', zone: '枢纽区', style: 0, u: 0.37, v: 0.09 },
-  clinic: { name: '义诊中心', zone: '义诊区', style: 1, u: 0.33, v: -0.36 },
-  works: { name: '维修总厂', zone: '工单区', style: 2, u: -0.4, v: 0.1 },
-  radio: { name: '广播电台', zone: '公告区', style: 6, u: -0.025, v: -0.41 },
-  post: { name: '邮电局', zone: '邮电区', style: 5, u: 0.14, v: 0.16 },
-  registry: { name: '市民中心', zone: '用户区', style: 7, u: -0.36, v: -0.34 },
-  forum: { name: '民意厅', zone: '反馈区', style: 9, u: -0.075, v: -0.02 },
-} as const
-export type Landmark = keyof typeof places
-const services = new Map<string, Landmark>([
-  ['gateway', 'station'],
-  ['clinic', 'clinic'],
-  ['sheet', 'works'],
-  ['announcement', 'radio'],
-  ['notifier', 'post'],
-  ['user', 'registry'],
-  ['feedback', 'forum'],
-])
-const buildings = {
+export { places } from './themes.ts'
+export type { Landmark } from './themes.ts'
+export type { Purpose } from '../../shared/zoning.ts'
+
+const buildings: Record<Purpose, string> = {
   office: '办公楼',
   archive: '档案库',
   lab: '实验楼',
@@ -34,116 +19,90 @@ const buildings = {
   counter: '办事处',
   data: '数据中心',
   branch: '分局',
+  contract: '接口馆',
 }
-export type Purpose = keyof typeof buildings
+
 export type Address = {
   area: string
   purpose: Purpose
   landmark?: Landmark
+  zone?: string
   name: string
 }
 export type Place = { path: string; kind: Landmark; area: string }
-export type Directory = { byPath: Map<string, Address>; places: Place[] }
-const cache = new WeakMap<SourceFile[], Directory>()
+export type Directory = { byPath: Map<string, Address>; places: Place[]; theme: Theme }
+const cache = new WeakMap<SourceFile[], Map<Theme, Directory>>()
 
-function serviceArea(path: string) {
-  return path.match(/^(?:(?:src|internal)\/)?(?:apps?|services?|modules)\/[^/]+(?=\/)/)?.[0]
+/** A library without an executable starts at a substantial implementation
+ * that connects many other files, not a barrel or an empty declaration. */
+export function walkStart(frame: Snapshot) {
+  const hall = directory(frame.files, frame.theme).places.find((place) => place.kind === 'hall')
+  if (hall) return hall.path
+  const outgoing = new Map<string, number>()
+  for (const l of frame.links) if (l.kind === 'call') outgoing.set(l.from, (outgoing.get(l.from) ?? 0) + 1)
+  let best = 0,
+    start: string | undefined
+  for (const file of frame.files) {
+    if (isTest(file.path) || file.path.endsWith('.d.ts') || !outgoing.has(file.path)) continue
+    const score = (1 + outgoing.get(file.path)!) * Math.log1p(file.lines)
+    if (score > best) {
+      best = score
+      start = file.path
+    }
+  }
+  return start
 }
 
-export function districtLandmark(area: string) {
-  return services.get(base(area).toLowerCase())
-}
-
-function isTest(path: string) {
-  return /(^|\/)(?:tests?|__tests__|specs?|testdata|fixtures?|mocks?)(\/|$)|(?:^|\/)test_[^/]+$|[._-](?:test|spec|mock)s?\.[^/]+$/.test(
-    path,
-  )
-}
-
-function entryRank(path: string) {
-  if (
-    !/^(?:__main__\.py|main\.(?:go|py|rs|js|mjs|ts|tsx|jsx|c|cpp|cc|java|kt|swift|dart)|program\.cs|[\w]*application\.java)$/.test(
-      base(path),
-    )
-  )
-    return Infinity
-  if (
-    isTest(path) ||
-    /(^|\/)(?:examples?|_?templates?|demos?|samples?|tools?|scripts?|migrations?|vendor|benchmarks?|generated|docs)(\/|$)/.test(
-      path,
-    )
-  )
-    return Infinity
-  if (/^cmd\/app\/main\.go$/.test(path)) return 0
-  if (!path.includes('/')) return 1
-  if (/^(?:src|cmd|app|lib)\//.test(path) && path.split('/').length === 2) return 2
-  if (/^cmd\/(?:server|api|web|main)\//.test(path)) return 3
-  return (path.startsWith('cmd/') ? 4 : 10) + path.split('/').length
-}
-
-function useOf(path: string): Purpose {
-  if (isTest(path)) return 'lab'
-  if (entryRank(path) !== Infinity) return 'branch'
-  if (/(^|\/)(?:dal|schema|migrations?|models?|repo|repository|storage)(\/|$)|_repo\./.test(path))
-    return 'archive'
-  if (/(^|\/)(?:cache|database|redis|telemetry)(\/|$)/.test(path)) return 'data'
-  if (/(^|\/)(?:conf|config|wire|provider|bootstrap)([/.]|$)/.test(path)) return 'utility'
-  if (/(^|\/)(?:auth|middleware|hertz_router|guards?)([/.]|$)/.test(path)) return 'guard'
-  if (/(^|\/)(?:pack|rpc|mq|queue|client|hertz_handler|router|routes)([/.]|$)/.test(path)) return 'exchange'
-  if (/(^|\/)(?:tools?|scripts?|utils?|build|generate)([/.]|$)/.test(path)) return 'workshop'
-  if (/(^|\/)(?:handlers?|controllers?|services?|biz|server)([/.]|$)/.test(path)) return 'counter'
-  return 'office'
-}
-
-export function directory(files: SourceFile[]): Directory {
-  const cached = cache.get(files)
+/** Elect a single public entrance for each service. Keep all other source
+ * files, including any secondary entry points, at their own addresses. */
+export function directory(files: SourceFile[], selection: Theme = 'auto'): Directory {
+  const cached = cache.get(files)?.get(selection)
   if (cached) return cached
   const byPath = new Map<string, Address>()
-  const candidates = new Map<string, { place: Place; rank: number }>()
+  const candidates = new Map<string, { path: string; rank: number; incoming: number }>()
   let entry = '',
     best = Infinity
-  for (const { path } of files) {
-    const lower = path.toLowerCase()
-    const service = serviceArea(path)
-    const area =
-      service ||
-      (path.includes('/') && /^(pkg|tools|tests|deploy|scripts)\//.test(path) ? 'pkg' : folder(path))
-    const purpose = useOf(lower)
-    byPath.set(path, { area, purpose, name: buildings[purpose] })
-    const rank = entryRank(lower)
+  for (const file of files) {
+    const { path, relative = path } = file
+    const { area, service } = neighborhood(path, relative)
+    const role = purpose(relative, file.entry)
+    byPath.set(path, { area, purpose: role, name: buildings[role] })
+    const rank = entryRank(relative, file.entry)
     if (rank < best || (rank === best && path < entry)) {
       best = rank
       entry = path
     }
-    if (!service || isTest(lower)) continue
-    const kind = districtLandmark(service)
-    if (!kind) continue
-    const rel = path.slice(service.length + 1).toLowerCase()
-    const priority = /^(?:server|main)\.(go|py|rs|ts|js)$/.test(rel)
-      ? 0
-      : /^(?:cmd\/[^/]+\/main|internal\/server\/server)\.go$/.test(rel)
-        ? 1
-        : Infinity
-    const prev = candidates.get(service)
-    if (priority < (prev?.rank ?? Infinity) || (priority === prev?.rank && path < prev.place.path)) {
-      candidates.set(service, { place: { path, kind, area: service }, rank: priority })
+    if (!Number.isFinite(service) || isTest(path)) continue
+    const prev = candidates.get(area)
+    const incoming = file.incoming ?? 0
+    if (
+      !prev ||
+      service < prev.rank ||
+      (service === prev.rank &&
+        (incoming > prev.incoming || (incoming === prev.incoming && path < prev.path)))
+    ) {
+      candidates.set(area, { path, rank: service, incoming })
     }
   }
+  const theme = resolveTheme([...candidates.keys()], selection)
   const list: Place[] = []
-  if (entry) list.push({ path: entry, area: byPath.get(entry)!.area, kind: 'hall' })
-  const order = Object.keys(places)
-  for (const { place } of [...candidates.values()].sort(
-    (a, b) =>
-      order.indexOf(a.place.kind) - order.indexOf(b.place.kind) || a.place.path.localeCompare(b.place.path),
-  )) {
-    if (place.path !== entry) list.push(place)
-  }
-  for (const { path, kind } of list) {
+  const appoint = (path: string, kind: Landmark, name: string, zone: string) => {
     const address = byPath.get(path)!
     address.landmark = kind
-    address.name = places[kind].name
+    address.name = name
+    address.zone = zone
+    list.push({ path, kind, area: address.area })
   }
-  const result = { byPath, places: list }
-  cache.set(files, result)
+  if (entry) appoint(entry, 'hall', places.hall.name, places.hall.zone)
+  const order = Object.keys(places)
+  for (const [area, { path }] of candidates) {
+    if (path === entry) continue
+    const { kind, name, zone } = landmarkFor(area, theme)
+    appoint(path, kind, name, zone)
+  }
+  list.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.path.localeCompare(b.path))
+  const result = { byPath, places: list, theme }
+  if (!cache.has(files)) cache.set(files, new Map())
+  cache.get(files)!.set(selection, result)
   return result
 }

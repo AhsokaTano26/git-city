@@ -1,7 +1,7 @@
-import type { SourceFile } from '../../shared/model.ts'
+import type { Parcel, SourceFile, Theme } from '../../shared/model.ts'
 import { folder } from '../../shared/model.ts'
-
-import { directory, districtLandmark, places } from './roles.ts'
+import { Parcels, publicGarden, wholeBlock } from '../../shared/parcels.ts'
+import { directory, places } from './roles.ts'
 import type { Address, Landmark } from './roles.ts'
 
 // A civic building and its forecourt occupy a whole block. Other blocks have four street addresses.
@@ -29,6 +29,8 @@ export type Block = Point & {
   j: number
   park: boolean
   landmark?: Landmark
+  plaza?: boolean
+  vacant?: number
   canal?: boolean
   crossing?: 'arch' | 'span'
 }
@@ -41,6 +43,7 @@ export type Site = Point & {
   seed: number
   file: SourceFile
   use: Address
+  compact?: boolean
   clock?: number
   style: number
 }
@@ -103,209 +106,10 @@ function lots(block: Block): Lot[] {
 }
 
 const civicLot = (block: Block): Lot => ({ block, x: block.x, z: block.z - 1.53, front: 1 })
-const civicId = (use: Address) => (use.landmark === 'hall' ? 'hall' : use.landmark + '/' + use.area)
-
-function groups(files: SourceFile[], owner = (file: SourceFile) => folder(file.path)) {
-  const map = new Map<string, SourceFile[]>()
-  for (const file of files) {
-    const path = owner(file)
-    if (!map.has(path)) map.set(path, [])
-    map.get(path)!.push(file)
-  }
-  return [...map.entries()]
-    .map(([path, entries]) => ({
-      path,
-      files: entries.sort((a, b) => b.lines - a.lines || a.path.localeCompare(b.path)),
-      weight: Math.sqrt(entries.reduce((v, f) => v + f.lines, 0)) / 28 + entries.length,
-    }))
-    .sort((a, b) => b.weight - a.weight || a.path.localeCompare(b.path))
-}
-
-const neighborhoods = [
-  [0, 0],
-  [-0.34, -0.11],
-  [-0.3, 0.38],
-  [0.3, -0.42],
-  [0.37, 0.25],
-  [-0.31, -0.48],
-  [0.46, -0.04],
-  [0.01, -0.14],
-  [-0.08, 0.46],
-  [0.07, -0.49],
-]
-
-function lattice(n: number) {
-  const w = Math.max(1, Math.ceil(Math.sqrt(n * 1.09)))
-  const h = Math.ceil(n / w)
-  const offset = { x: (w - 1) / 2, z: (h - 1) / 2 }
-  const cells: Block[] = []
-  for (let x = 0; x < w; x++) for (let z = 0; z < h; z++) cells.push(makeBlock(x, z))
-  cells.sort((a, b) => dist2({ x: a.i, z: a.j }, offset) - dist2({ x: b.i, z: b.j }, offset) || b.j - a.j)
-  return { cells: cells.slice(0, n), center: { x: offset.x * PITCH, z: offset.z * PITCH }, w, h }
-}
-
-function allocate(files: SourceFile[]) {
-  const guide = directory(files)
-  const civic = !!guide.places.length
-  const use = (file: SourceFile) => guide.byPath.get(file.path)!
-  const folders = groups(
-    files.filter((f) => !use(f).landmark),
-    (f) => (civic ? use(f).area : folder(f.path)),
-  )
-  const reservePark = files.length >= 25
-  const separate = civic
-    ? folders.length <= 64
-    : folders.length > 0 && folders.length <= 20 && folders.length <= Math.ceil(files.length / 3)
-  const count =
-    guide.places.length +
-    (separate
-      ? folders.reduce((n, d) => n + Math.ceil(d.files.length / 4), 0)
-      : Math.ceil((files.length - guide.places.length) / 4))
-  const { cells, center, w, h } = lattice(Math.max(count + Number(reservePark), 1))
-  const river = w >= 4 && h >= 3 && count < 220 ? h - (h >= 7 ? 2 : 1) : null
-  const park = reservePark
-    ? cells.splice(
-        cells.findIndex((c) => c.j === h - 1 && c.i === Math.floor(w / 2)),
-        1,
-      )[0]
-    : null
-  if (park) park.park = true
-  const styles = new Map<string, number>()
-  const origins = new Map<string, Point>()
-  const anchors = new Map<string, Lot>()
-  const civicLots = new Map<string, Lot>()
-  const point = (u: number, v: number) => ({ x: center.x + u * w * PITCH, z: center.z + v * h * PITCH })
-  for (const { kind, path } of guide.places) {
-    const { u, v } = places[kind]
-    const aim = point(u, v)
-    if (kind === 'hall') {
-      // The town hall faces the central quay, with the river as an open view corridor.
-      aim.x = Math.floor((w - 1) / 2) * PITCH
-      aim.z = (river !== null ? river - 1 : Math.floor(h / 2)) * PITCH
-    } else {
-      // Present the public entrance towards the front of its district.
-      aim.z += PITCH * 0.52
-    }
-    const nearest = cells.reduce((best, b) => (dist2(b, aim) < dist2(best, aim) ? b : best))
-    cells.splice(cells.indexOf(nearest), 1)
-    civicLots.set(civicId(guide.byPath.get(path)!), civicLot(nearest))
-  }
-  const free = cells.flatMap(lots)
-  const tallest = Math.max(...files.map((f) => f.lines), 0)
-
-  folders.forEach((group, i) => {
-    let [u, v] = neighborhoods[i] || [0.44 * Math.cos(i * 2.4), 0.43 * Math.sin(i * 2.4)]
-    let style = [0, 1, 2, 3, 4, 5, 4, 4, 2, 9][i] ?? i % palette.length
-    if (style === 4 && i >= 6) {
-      u = i === 6 ? 0.36 : 0.45
-      v = i === 6 ? 0.19 : 0.38
-    }
-    if (i && tallest > 950 && group.files[0].lines === tallest) {
-      u = -0.01
-      v = -0.14
-      style = 7
-    }
-    if (civic) {
-      const landmark = districtLandmark(group.path)
-      if (landmark) ({ u, v, style } = places[landmark])
-      else if (group.path === 'pkg') {
-        u = 0
-        v = 1.23
-        style = 5
-      }
-    }
-    // An offshore pull puts shared infrastructure on the opposite bank first.
-    const origin = point(u, v)
-    origins.set(group.path, origin)
-    for (const file of group.files) {
-      origins.set(folder(file.path), origin)
-      styles.set(folder(file.path), style)
-    }
-  })
-  // Assign one block per district per round, so the centre cannot swallow the smaller districts.
-  if (separate) {
-    const batches = folders.map(() => [] as Lot[])
-    for (let pass = 0; cells.length; pass++) {
-      for (const [i, group] of folders.entries()) {
-        if (pass * 4 >= group.files.length) continue
-        const origin = origins.get(group.path)!
-        let near = 0
-        for (let k = 1; k < cells.length; k++)
-          if (dist2(cells[k], origin) < dist2(cells[near], origin)) near = k
-        batches[i].push(...lots(cells.splice(near, 1)[0]))
-        if (!cells.length) break
-      }
-    }
-    // A local swap pass brings the last unassigned edge blocks back to their own neighborhoods.
-    // It is bounded to a handful of rounds, and is skipped for very large layouts.
-    if (count < 160)
-      for (let pass = 0; pass < 5; pass++) {
-        let swapped = false
-        for (let i = 0; i < batches.length; i++)
-          for (let j = i + 1; j < batches.length; j++) {
-            const left = batches[i],
-              right = batches[j]
-            const a = origins.get(folders[i].path)!,
-              b = origins.get(folders[j].path)!
-            for (let k = 0; k < left.length; k += 4)
-              for (let m = 0; m < right.length; m += 4) {
-                const x = left[k].block,
-                  y = right[m].block
-                if (dist2(x, b) + dist2(y, a) + 0.01 < dist2(x, a) + dist2(y, b)) {
-                  for (let n = 0; n < 4; n++) [left[k + n], right[m + n]] = [right[m + n], left[k + n]]
-                  swapped = true
-                }
-              }
-          }
-        if (!swapped) break
-      }
-    // Keep the skyline behind the public entrances. A wide street or the
-    // river already provides clearance, so only the next land row needs a setback.
-    const forecourts = new Set(
-      [...civicLots.values()]
-        .filter((l) => l.block.j + 1 !== river)
-        .map((l) => blockId(l.block.i, l.block.j + 1)),
-    )
-    const lowRise = (lot: Lot) => forecourts.has(blockId(lot.block.i, lot.block.j))
-    folders.forEach((group, i) => {
-      const origin = origins.get(group.path)!
-      const batch = batches[i].sort(
-        (a, b) => dist2(a, origin) * 0.36 + dist2(a, center) - (dist2(b, origin) * 0.36 + dist2(b, center)),
-      )
-      if (civic) {
-        // Keep each subdirectory together within its service. Test files get
-        // the closest free address to their implementation.
-        batch.sort((a, b) => Number(lowRise(a)) - Number(lowRise(b)))
-        for (const street of groups(group.files).sort((a, b) => b.files[0].lines - a.files[0].lines)) {
-          const start = batch[0]
-          for (const file of street.files.sort(
-            (a, b) => Number(a.path.endsWith('_test.go')) - Number(b.path.endsWith('_test.go')),
-          )) {
-            const neighbor = anchors.get(file.path.replace(/_test\.go$/, '.go')) ?? start
-            const setback = file.lines > 135 ? PITCH * PITCH * 24 : 0
-            const cost = (l: Lot) => dist2(l, neighbor) + (setback && lowRise(l) ? setback : 0)
-            let k = 0
-            for (let n = 1; n < batch.length; n++) if (cost(batch[n]) < cost(batch[k])) k = n
-            anchors.set(file.path, batch.splice(k, 1)[0])
-          }
-        }
-      } else
-        group.files.forEach((file, j) =>
-          anchors.set(file.path, batch[Math.floor((j * batch.length) / group.files.length)]),
-        )
-    })
-  } else {
-    for (const group of folders) {
-      const origin = origins.get(group.path)!
-      for (const file of group.files) {
-        let near = 0
-        for (let k = 1; k < free.length; k++) if (dist2(free[k], origin) < dist2(free[near], origin)) near = k
-        anchors.set(file.path, free.splice(near, 1)[0])
-      }
-    }
-  }
-  return { anchors, civicLots, origins, styles, park, center, w, h, river }
-}
+// Keep the river in a fixed right-of-way. Expansion to the far bank will
+// create a bridge but will never push a block out from under its tenants.
+const river = 1
+const physicalRow = (j: number) => (j >= river ? j + 1 : j)
 
 function joinIslands(blocks: Map<string, Block>) {
   // Fill gaps with parks. Scrubbing backwards never leaves an inaccessible floating lot.
@@ -388,112 +192,94 @@ export function onLand(plan: Plan, x: number, z: number) {
   return false
 }
 
-/** Addresses are anchored to the opening revision. A seek is independent of the playback path. */
+/** Real snapshots carry their historical parcel. The in-memory form used by
+ * previews and geometry tests replays a pair of virtual snapshots by the same rules. */
 export class Atlas {
-  private baseline: ReturnType<typeof allocate>
-  constructor(files: SourceFile[]) {
-    this.baseline = allocate(files)
+  private initial: SourceFile[]
+  private selection: Theme
+  constructor(files: SourceFile[], selection: Theme = 'auto') {
+    this.initial = files
+    this.selection = selection
   }
 
-  build(files: SourceFile[], seconds = 0): Plan {
-    const { anchors, civicLots, park, center, styles, origins, w, h, river } = this.baseline
-    const guide = directory(files)
-    const reserved = new Set<string>()
+  private fallback(files: SourceFile[]) {
+    const previous = new Set(this.initial.map((f) => f.path))
+    const current = new Set(files.map((f) => f.path))
+    const initial: [string, string][] = [...previous].map((p) => [p, '1'])
+    const updates: [string, string][] = []
+    for (const path of previous) if (!current.has(path)) updates.push([path, ''])
+    for (const path of current) if (!previous.has(path)) updates.push([path, '2'])
+    return new Parcels(
+      [{ updates: initial }, { updates }],
+      '',
+      new Map([...this.initial, ...files].map((f) => [f.path, f.entry])),
+    )
+  }
+
+  build(files: SourceFile[], seconds = 0, vacant: Parcel[] = []): Plan {
+    const guide = directory(files, this.selection)
+    const fallback = files.some((f) => !f.parcel) ? this.fallback(files) : null
     const blocks = new Map<string, Block>()
     const sites = new Map<string, Site>()
     const districts = new Map<string, District>()
-    const occupied = new Set<string>()
     const address = (p: Point) => p.x + '/' + p.z
-    const shifted = (b: Block) => (river !== null && b.j >= river ? makeBlock(b.i, b.j + 1, b.park) : b)
-    const place = (file: SourceFile, lot: Lot) => {
-      occupied.add(address(lot))
+    for (const file of files) {
+      const parcel = file.parcel ?? fallback!.at(file.path, 1)!
+      const i = parcel.i,
+        j = physicalRow(parcel.j)
+      const key = blockId(i, j)
+      const block = blocks.get(key) ?? makeBlock(i, j)
+      const full = parcel.lot === wholeBlock
+      const lot = full ? civicLot(block) : lots(block)[parcel.lot]
       const use = guide.byPath.get(file.path)!
       const { landmark } = use
-      const block = landmark ? { ...shifted(lot.block), landmark } : shifted(lot.block)
-      if (landmark) reserved.add(blockId(lot.block.i, lot.block.j))
+      if (full) {
+        block.plaza = true
+        block.landmark = landmark
+      }
       const path = folder(file.path)
-      const style = landmark ? places[landmark].style : (styles.get(path) ?? hash(path) % palette.length)
+      const style = landmark
+        ? places[landmark].style
+        : use.purpose === 'contract'
+          ? 3
+          : hash(use.area) % palette.length
       const seed = hash(file.path)
       const rng = random(seed)
       const height = groundHeight(file.lines)
       const width = height > 11 ? 3.78 : height > 5 ? 3.38 : 3.05
-      const site = {
+      const site: Site = {
         ...lot,
-        block,
-        z: landmark ? block.z - 1.53 : block.z + lot.front * LOT,
         use,
         clock: landmark === 'hall' ? Math.floor(seconds / 60) % 720 : undefined,
         height,
         seed,
         file,
         style,
-        w: landmark ? (landmark === 'hall' ? 8.56 : 7.82) : width + (rng() - 0.5) * 0.55,
-        d: landmark ? 4.7 : width + (rng() - 0.5) * 0.58,
+        compact: !!landmark && !full,
+        w: landmark ? (full ? (landmark === 'hall' ? 8.56 : 7.82) : 3.65) : width + (rng() - 0.5) * 0.55,
+        d: landmark ? (full ? 4.7 : 2.28) : width + (rng() - 0.5) * 0.58,
       }
       sites.set(file.path, site)
-      blocks.set(blockId(block.i, block.j), block)
+      blocks.set(key, block)
       if (!districts.has(path)) districts.set(path, { path, x: 0, z: 0, style, top: 0, sites: [] })
       const district = districts.get(path)!
       district.sites.push(site)
-      district.x += lot.x
+      district.x += site.x
       district.z += site.z
       district.top = Math.max(district.top, height)
     }
-    const extra = files.filter((file) => {
-      const use = guide.byPath.get(file.path)!
-      const lot = use.landmark ? civicLots.get(civicId(use)) : anchors.get(file.path)
-      if (lot) place(file, lot)
-      return !lot
-    })
-    const hasPark = park && files.length >= 25
-    if (hasPark) {
-      const b = shifted(park)
-      blocks.set(blockId(b.i, b.j), b)
+    if (files.length >= 25) {
+      const park = makeBlock(publicGarden.i, physicalRow(publicGarden.j), true)
+      blocks.set(blockId(park.i, park.j), park)
     }
-    if (extra.length) {
-      const spare: Lot[] = []
-      const unplaced = extra.filter((f) => guide.byPath.get(f.path)!.landmark)
-      const ordinary = extra.filter((f) => !guide.byPath.get(f.path)!.landmark)
-      const empty: Block[] = []
-      function ring(r: number) {
-        for (let i = -r; i < w + r; i++)
-          for (let j = -r; j < h + r; j++) {
-            if (r && i > -r && j > -r && i < w + r - 1 && j < h + r - 1) continue
-            if (hasPark && i === park!.i && j === park!.j) continue
-            if (reserved.has(blockId(i, j))) continue
-            const b = makeBlock(i, j)
-            const available = lots(b).filter((lot) => !occupied.has(address(lot)))
-            if (available.length === 4) empty.push(b)
-            else spare.push(...available)
-          }
-      }
-      for (
-        let r = 0;
-        empty.length < unplaced.length ||
-        spare.length + 4 * (empty.length - unplaced.length) < ordinary.length;
-        r++
-      )
-        ring(r)
-      for (const f of unplaced) {
-        const origin = origins.get(guide.byPath.get(f.path)!.area) ?? center
-        const nearest = empty.reduce((best, b) => (dist2(b, origin) < dist2(best, origin) ? b : best))
-        place(f, civicLot(nearest))
-        empty.splice(empty.indexOf(nearest), 1)
-      }
-      for (const b of empty) spare.push(...lots(b))
-      for (const group of groups(ordinary)) {
-        const origin = origins.get(group.path) ?? center
-        for (const file of group.files) {
-          let near = 0
-          for (let i = 1; i < spare.length; i++)
-            if (dist2(spare[i], origin) < dist2(spare[near], origin)) near = i
-          place(file, spare.splice(near, 1)[0])
-        }
-      }
+    // Only show traces within occupied blocks. An abandoned coast can recede.
+    for (const lease of vacant) {
+      const block = blocks.get(blockId(lease.i, physicalRow(lease.j)))
+      if (block && !block.plaza && !block.park) block.vacant = (block.vacant ?? 0) | (1 << lease.lot)
     }
     if (!blocks.size) blocks.set('0,0', makeBlock(0, 0, true))
     joinIslands(blocks)
-    if (river !== null) cutCanal(blocks, river)
+    cutCanal(blocks, river)
     const list = [...blocks.values()]
     const xs = list.map((b) => b.x),
       zs = list.map((b) => b.z)
@@ -504,6 +290,8 @@ export class Atlas {
       .map(
         ([id, b]) =>
           id +
+          (b.vacant ? 'v' + b.vacant : '') +
+          (b.plaza ? 'square' : '') +
           (b.canal
             ? b.crossing || 'river'
             : b.park

@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { createInterface } from 'node:readline'
 import { chromium } from 'playwright-core'
 
-test('live city, source navigation, time travel and touch controls', { timeout: 90_000 }, async (t) => {
+test('live city, source navigation, time travel and touch controls', { timeout: 180_000 }, async (t) => {
   const server = spawn(process.execPath, ['server/index.ts'], {
     env: { ...process.env, PORT: '0' },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -67,6 +67,7 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   await button('漫游').click()
   await page.locator('.walk-hint button').waitFor()
   const target = (await page.locator('.walk-hint button').innerText()).split('进入 ').at(-1)!
+  assert.ok(target.includes('core.controller.js'), 'a walk starts at a connected library implementation')
   await page.keyboard.down('w')
   try {
     await wait('.reader h1', target)
@@ -214,6 +215,7 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
     writeFileSync(join(dir, path), content)
   }
   write('cmd/app/main.go', 'package main\nfunc main() {}\n')
+  write('go.mod', 'module town\n')
   write('cmd/app/wire_gen.go', 'package main\n')
   git('add', '-A')
   git('commit', '-qm', 'town hall')
@@ -234,6 +236,7 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   assert.equal(await page.locator('.guide-dialog .options button').count(), 2)
   await page.locator('.guide-dialog .options button').filter({ hasText: '市政厅' }).click()
   await wait('.inspector h2', 'main.go')
+  await wait('.inspector .tabs', '依赖 1')
   await page.locator('.inspector .options button').filter({ hasText: '交通总站' }).click()
   await wait('.inspector h2', 'server.go')
   await wait('.inspector .options', '实验楼')
@@ -261,6 +264,42 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   await button('城市地标').click()
   await wait('.guide-dialog', '市政厅')
   assert.equal(await page.locator('.guide-dialog .options button').count(), 1)
+  await button('关闭').click()
+
+  // An unrelated scoped service and an IDL file remain usable outside the demo profile.
+  write('shop/app/checkout/server.go', 'package checkout\nfunc Pay(){}\n')
+  write('shop/idl/user.thrift', 'struct User {}\n')
+  write('shop/idl/orders.thrift', 'include "user.thrift"\nservice Orders {}\n')
+  write('shop/idl/wire_gen.go', 'package idl\n')
+  write('shop/idl/binary.sql', '\0sql')
+  git('add', '-A')
+  git('commit', '-qm', 'storefront')
+  await button('打开仓库').click()
+  await page.locator('#git-path').fill(dir)
+  await page.locator('#git-scope').fill('shop')
+  await page.locator('#theme').selectOption('general')
+  await button('生成城市').click()
+  await wait('.totals', '3 建筑')
+  await button('城市地标').click()
+  await page.locator('.guide-dialog .options button').filter({ hasText: '交易所' }).click()
+  await wait('.inspector h2', '交易所')
+  await button('关闭详情').click()
+  await button('搜索文件').click()
+  await query.fill('orders.thrift')
+  await query.press('Enter')
+  await wait('.inspector h2', 'orders.thrift')
+  await wait('.inspector .options', 'user.thrift')
+  await button('进入建筑').click()
+  await wait('.reader h1', 'orders.thrift')
+  await wait('.reader aside .options', 'Orders')
+  await button('依赖').click()
+  await page.locator('.reader aside button').filter({ hasText: 'user.thrift' }).click()
+  await wait('.reader h1', 'user.thrift')
+  await button('离开建筑').click()
+  await button('关闭详情').click()
+  await button('使用帮助').click()
+  await wait('.help-dialog', '跳过 1 个二进制文件')
+  await wait('.help-dialog', '通用城市')
   await button('关闭').click()
   await page.close()
 
@@ -299,5 +338,35 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   const fits = await mobile.locator('.rate .menu').evaluate((el) => el.scrollHeight <= el.clientHeight + 1)
   assert.ok(fits, 'speed choices fit in landscape')
   await tap('2×')
+  await mobile.setViewportSize({ width: 390, height: 844 })
+  // Index one shared blob under 3,999 paths without creating thousands of worktree files.
+  write('large/main.ts', 'export function main(){}\n')
+  git('add', 'large')
+  const blob = git('rev-parse', ':large/main.ts').toString().trim()
+  execFileSync('git', ['-C', dir, 'update-index', '--index-info'], {
+    input: Array.from(
+      { length: 3999 },
+      (_, i) => `100644 ${blob}\tlarge/libs/${i % 160}/unit-${i}.ts\n`,
+    ).join(''),
+  })
+  git('commit', '-qm', 'portrait scale')
+  await tap('打开仓库')
+  await mobile.locator('#git-path').fill(dir)
+  await mobile.locator('#git-scope').fill('large')
+  await tap('生成城市')
+  const hall = mobile.locator('.place-pin.hall')
+  await hall.waitFor()
+  assert.match(await mobile.locator('.totals').innerText(), /4,000/)
+  for (let k = 0; k < 6; k++) {
+    await tap('缩小')
+    await mobile.evaluate(
+      () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    )
+    assert.ok(await hall.isVisible(), 'the city stays on screen at every zoom')
+  }
+  await tap('重置视角')
+  await hall.tap()
+  await mobile.locator('.inspector h2').filter({ hasText: 'main.ts' }).waitFor()
   assert.deepEqual(errors, [])
 })

@@ -18,7 +18,12 @@ const brick = ['#934936', '#b97550', '#a46351', '#ab6245', '#a05237']
 export function elevation(site: Site) {
   const { height: h, seed, style } = site
   const { purpose, landmark } = site.use
-  const flat = purpose === 'lab' || purpose === 'utility' || purpose === 'data' || purpose === 'guard'
+  const flat =
+    purpose === 'lab' ||
+    purpose === 'utility' ||
+    purpose === 'data' ||
+    purpose === 'guard' ||
+    purpose === 'contract'
   const tower = !landmark && (h > 12.4 || ((style === 0 || style === 7 || purpose === 'data') && h > 7.4))
   const mill = !landmark && !flat && !tower && (purpose === 'workshop' || (h < 4.65 && seed % 3 === 1))
   const gable =
@@ -36,6 +41,24 @@ function equipment(g: Batch, site: Site, w: number, d: number, detail: boolean) 
   const sign = seed % 2 ? 1 : -1
   const px = -w * 0.168 * sign,
     pz = -d * 0.139
+  if (site.use.purpose === 'contract') {
+    // Two pitched glass leaves like an open folio, joined by a brass spine.
+    for (const side of [-1, 1]) {
+      const x = w * 0.37 * side,
+        z = d * 0.34
+      g.box(x * 0.5, y + 0.17, 0, Math.abs(x), 0.32, z * 2, iron)
+      g.face(
+        [0, y + 0.36, z * side],
+        [x, y + 0.84, z * side],
+        [x, y + 0.84, -z * side],
+        [0, y + 0.36, -z * side],
+        lit('#80bebd', 0.4),
+      )
+      for (const offset of [-z, 0, z]) g.beam([0, y + 0.38, offset], [x, y + 0.86, offset], 0.046, zinc)
+    }
+    g.box(0, y + 0.42, 0, 0.089, 0.16, d * 0.76, '#cd9953')
+    return
+  }
   // Small substations carry paired insulators, switchgear and a bus bar.
   if (site.use.purpose === 'utility') {
     for (const x of [-0.662, 0.662]) {

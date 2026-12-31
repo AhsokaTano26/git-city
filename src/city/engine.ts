@@ -4,7 +4,7 @@ import type { Snapshot } from '../../shared/model.ts'
 import { base } from '../../shared/model.ts'
 import { Atlas, palette, PITCH } from './layout.ts'
 import { silhouette } from './landmarks.ts'
-import { directory } from './roles.ts'
+import { directory, walkStart } from './roles.ts'
 import { symbols } from './symbols.ts'
 import type { Plan, Site } from './layout.ts'
 import { building, GROUND } from './buildings.ts'
@@ -257,15 +257,30 @@ export class Engine {
     if (
       !first &&
       prev &&
-      !directory(snapshot.files).places.some((p) => p.kind === 'hall') &&
+      !prev.vacant?.length &&
+      !snapshot.vacant?.length &&
+      prev.links.length === snapshot.links.length &&
+      prev.links.every(
+        (l, i) =>
+          l.kind === snapshot.links[i].kind &&
+          l.from === snapshot.links[i].from &&
+          l.to === snapshot.links[i].to,
+      ) &&
+      !directory(snapshot.files, snapshot.theme).places.some((p) => p.kind === 'hall') &&
       prev.files.length === snapshot.files.length &&
-      prev.files.every((f, i) => f.path === snapshot.files[i].path && f.hash === snapshot.files[i].hash)
+      prev.files.every(
+        (f, i) =>
+          f.path === snapshot.files[i].path &&
+          f.hash === snapshot.files[i].hash &&
+          f.parcel?.born === snapshot.files[i].parcel?.born &&
+          f.entry === snapshot.files[i].entry,
+      )
     )
       return
     this.detail.clear()
     if (first) {
       this.rig.setWalk(false)
-      this.atlas = new Atlas(snapshot.files)
+      this.atlas = new Atlas(snapshot.files, snapshot.theme)
       this.session = session
       this.selected = this.tracing = null
       this.rig.autoFit = true
@@ -273,7 +288,7 @@ export class Engine {
     this.hover = null
     this.tooltip.hidden = true
     this.stage.classList.remove('over')
-    const plan = this.atlas!.build(snapshot.files, seconds)
+    const plan = this.atlas!.build(snapshot.files, seconds, snapshot.vacant)
     const lod = snapshot.files.length > 850 ? 2 : snapshot.files.length > 220 ? 1 : 0
     const resetBuildings = first || this.lod !== lod
     const rebuild = resetBuildings || this.plan?.signature !== plan.signature
@@ -518,7 +533,7 @@ export class Engine {
   private makeLabels() {
     this.labelRoot.replaceChildren()
     const used = new Set<string>()
-    const landmarks = directory(this.frame!.files).places.map(({ path, kind }) => {
+    const landmarks = directory(this.frame!.files, this.frame!.theme).places.map(({ path, kind }) => {
       const anchor = this.plan.sites.get(path)!
       const node = document.createElement('button')
       node.type = 'button'
@@ -631,6 +646,7 @@ export class Engine {
     this.dirty = true
   }
   beginWalk(path?: string | null) {
+    if (!path && this.rig.autoFit && this.frame) path = walkStart(this.frame)
     this.rig.setWalk(true, path ? this.plan?.sites.get(path) : undefined)
   }
   enter(path: string, complete: () => void) {

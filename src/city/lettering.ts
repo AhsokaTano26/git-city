@@ -148,8 +148,8 @@ export class StreetSigns {
       if (s.use.landmark) {
         const sign = plaque(s)
         const y = sign.y + GROUND,
-          z = s.z + sign.z + 0.046,
-          w = sign.w * 0.5
+          z = s.z + s.front * (sign.z + 0.046),
+          w = sign.w * 0.5 * s.front
         this.positions.setXYZ(idx, s.x - w, y - 0.207, z)
         this.positions.setXYZ(idx + 1, s.x + w, y - 0.207, z)
         this.positions.setXYZ(idx + 2, s.x + w, y + 0.207, z)
