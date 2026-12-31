@@ -1,9 +1,12 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
+  ChartNoAxesCombined,
   ChevronDown,
   CircleAlert,
   GitBranch,
+  GitCompareArrows,
+  GitMerge,
   Landmark,
   BookMarked,
   CircleHelp,
@@ -22,10 +25,16 @@ import { IconButton } from './ui/Primitives.tsx'
 import { BranchDialog, ChangeDialog, CommitDialog, Help, RepoDialog, SearchDialog } from './ui/Dialogs.tsx'
 import { Inspector, DistrictPanel } from './ui/Inspector.tsx'
 import { MapControls, Walker } from './ui/MapControls.tsx'
+import { Catalog } from './ui/Catalog.tsx'
+import { remember, waypoint, type Reading, type StudyState, type ReviewState } from './session.ts'
+import { Study } from './ui/Study.tsx'
+import { ReviewMode, MergeDialog, previousPair, type MapPick } from './ui/Review.tsx'
+import type { ComparisonRequest, Endpoint } from '../shared/review.ts'
 import './style.css'
+import './ui/review.css'
 
 const Reader = lazy(() => import('./ui/Reader.tsx'))
-type Popup = 'repo' | 'branch' | 'search' | 'places' | 'history' | 'changes' | 'help' | null
+type Popup = 'repo' | 'branch' | 'search' | 'places' | 'history' | 'changes' | 'help' | 'merge' | null
 
 function App() {
   const app = useRepository()
@@ -39,36 +48,59 @@ function App() {
   const [engine, setEngine] = useState<Engine | null>(null)
   const [graphicsError, setGraphicsError] = useState('')
   const [popup, setPopup] = useState<Popup>(null)
+  const [comparison, review] = useState<ReviewState>()
+  const activeReview = useRef<ReviewState | undefined>(undefined)
+  const fromDiff = useRef<ReviewState | undefined>(undefined)
+  const [lineVisit, setLineVisit] = useState<{ ref: Endpoint; target: Reading; origin: ReviewState }>()
+  const reportReview = useCallback((state: ReviewState) => {
+    activeReview.current = state
+  }, [])
+  const [mapPick, setPick] = useState<MapPick>()
+  const [study, setStudy] = useState<StudyState | undefined>(app.restore.current?.study)
+  const [back, setBack] = useState<Endpoint | undefined>(app.restore.current?.back)
   const [selected, setSelected] = useState<string | null>(null)
   const [tracing, setTracing] = useState<string | null>(null)
   const [district, setDistrict] = useState<string | null>(null)
-  const [layers, setLayers] = useState<Layers>({
-    labels: true,
-    metro: true,
-    calls: true,
-    traffic: true,
-    all: false,
-    daylight: false,
-  })
+  const [layers, setLayers] = useState<Layers>(
+    app.restore.current?.layers ?? {
+      labels: true,
+      metro: true,
+      calls: true,
+      traffic: true,
+      all: false,
+      daylight: false,
+    },
+  )
   const [menu, setMenu] = useState(false)
   const [walking, setWalking] = useState(false)
   const [near, setNear] = useState<string | null>(null)
   const [inside, setInside] = useState<string | null>(null)
   const [entering, setEntering] = useState(false)
-  const [localPath, setLocalPath] = useState('')
+  const [localPath, setLocalPath] = useState(app.restore.current?.request.path ?? '')
+  const reading = useRef<Reading | undefined>(undefined)
+  const report = useCallback((value: Reading) => {
+    reading.current = value
+  }, [])
   const pendingSelection = useRef<{ index: number; path: string } | null>(null)
-  const guide = frame && directory(frame.files, frame.theme)
+  const guide = useMemo(() => frame && directory(frame.files, frame.theme), [frame])
   const file = frame?.files.find((f) => f.path === selected)
-  const panel = !!(file || district)
+  const panel = !!(file || district || study)
   const closePopup = () => {
     setPopup(null)
     setError('')
   }
   const closePanel = () => {
+    setStudy(undefined)
     setSelected(null)
     setDistrict(null)
     setTracing(null)
     engine?.rig.releasePanel()
+  }
+  const explore = (tab: StudyState['tab'], path?: string) => {
+    closePanel()
+    setPlaying(false)
+    setMenu(false)
+    setStudy({ tab, path })
   }
   const show = (name: Popup) => {
     setPlaying(false)
@@ -77,6 +109,21 @@ function App() {
     engine?.rig.clearKeys()
   }
   const choose = (path: string | null, focus = false) => {
+    if (comparison) {
+      setPick(path ? { path } : undefined)
+      return
+    }
+    if (study) {
+      setPlaying(false)
+      setMenu(false)
+      if (study.tab === 'routes' && study.nav) {
+        if (path) setStudy({ ...study, nav: waypoint(study.nav, path) })
+        return
+      }
+      setStudy({ ...study, path: path ?? undefined, route: undefined, area: undefined })
+      if (focus && path) engine?.locate(path)
+      return
+    }
     setMenu(false)
     setDistrict(null)
     setTracing(null)
@@ -84,14 +131,18 @@ function App() {
     if (path) setPlaying(false)
     if (focus && path) engine?.locate(path)
   }
-  const enter = (path: string) => {
+  const enter = (path: string, line?: number) => {
+    if (comparison) {
+      setPick({ path, open: true })
+      return
+    }
     if (
       !engine ||
       opening ||
       inside ||
       entering ||
       frame?.index !== app.goal ||
-      !frame?.files.some((f) => f.path === path)
+      (!frame?.overflow && !frame?.files.some((f) => f.path === path))
     )
       return
     setPlaying(false)
@@ -99,27 +150,80 @@ function App() {
     setMenu(false)
     setError('')
     void import('./ui/Reader.tsx')
+    reading.current = { path, line }
+    if (frame.overflow) {
+      engine.beginReading()
+      setInside(path)
+      setEntering(false)
+      return
+    }
     engine.enter(path, () => {
       setInside(path)
       setEntering(false)
     })
   }
   const exit = () => {
+    reading.current = undefined
     setInside(null)
     setEntering(false)
     engine?.exit()
+    if (fromDiff.current) {
+      setPick(undefined)
+      closePanel()
+      review(fromDiff.current)
+      fromDiff.current = undefined
+    }
   }
   const submit = async (options: OpenOptions) => {
     if (await open(options)) {
+      review(undefined)
+      if (!options.anchor) setBack(undefined)
+      setPick(undefined)
       pendingSelection.current = null
-      if (options.path) setLocalPath(options.path)
+      if (options.path || options.demo) setLocalPath(options.path ?? '')
       closePopup()
       closePanel()
       setMenu(false)
       engine?.rig.setWalk(false)
+      return true
     }
+    return false
+  }
+  const compare = (pair?: ComparisonRequest) => {
+    if (!view) return
+    closePopup()
+    closePanel()
+    setMenu(false)
+    setPlaying(false)
+    setPick(undefined)
+    if (app.goal !== view.frame.index) app.seek(view.frame.index)
+    review({ request: pair ?? previousPair(view) })
+  }
+  const visit = async (ref: Endpoint, target?: Reading) => {
+    if (!view) return
+    const { revision, frame } = view
+    const pending =
+      target && comparison
+        ? { ref, target, origin: { ...(activeReview.current ?? comparison), camera: engine?.rig.bookmark() } }
+        : undefined
+    if (ref.anchor && !revision.anchor)
+      setBack({ branch: revision.branch, id: revision.commits[frame.index].id })
+    if (ref.branch === revision.branch && ref.anchor === revision.anchor) {
+      const index = revision.commits.findIndex((c) => c.id === ref.id)
+      if (index >= 0) {
+        review(undefined)
+        closePopup()
+        setLineVisit(pending)
+        app.seek(index)
+        return
+      }
+    }
+    closePopup()
+    if (await submit({ session: revision.session, branch: ref.branch, anchor: ref.anchor, commit: ref.id }))
+      setLineVisit(pending)
   }
   const openDistrict = (name: string) => {
+    if (study || comparison) return
     setMenu(false)
     setPlaying(false)
     setSelected(null)
@@ -163,7 +267,23 @@ function App() {
   useLayoutEffect(() => {
     if (engine && frame && revision) {
       engine.setFrame(revision.session, frame, revision.commits[frame.index].time)
-      if (inside && !frame.files.some((f) => f.path === inside)) {
+      if (study && !frame.files.length) setStudy(undefined)
+      if (view?.initialPath) setLocalPath(view.initialPath)
+      const saved = app.restore.current
+      if (saved) {
+        app.restore.current = undefined
+        if (saved.camera) engine.rig.restore(saved.camera)
+        if (saved.review) review(saved.review)
+        if (saved.district && frame.files.some((x) => folder(x.path) === saved.district))
+          setDistrict(saved.district)
+        if (saved.selected && frame.files.some((x) => x.path === saved.selected))
+          choose(saved.selected, !saved.camera)
+        if (saved.reading && (frame.overflow || frame.files.some((x) => x.path === saved.reading?.path))) {
+          fromDiff.current = saved.fromDiff
+          enter(saved.reading.path, saved.reading.line)
+        }
+      }
+      if (inside && !frame.overflow && !frame.files.some((f) => f.path === inside)) {
         exit()
         setError('此版本的文件过大或为二进制，已返回地图。')
       }
@@ -176,14 +296,83 @@ function App() {
       if (pendingSelection.current?.index === frame.index) {
         const { path } = pendingSelection.current
         pendingSelection.current = null
-        if (frame.files.some((f) => f.path === path)) choose(path, true)
+        if (frame.overflow) enter(path)
+        else if (frame.files.some((f) => f.path === path)) choose(path, true)
         else setError('该文件过大或为二进制文件，当前版本无法预览。')
       }
     }
   }, [engine, frame, revision])
+  // A Diff can point to another branch or to a file visible only before
+  // a move. Wait for the matching map, even when the target is already open.
+  useLayoutEffect(() => {
+    if (!lineVisit || comparison || !engine || !revision || !frame || opening || app.goal !== frame.index)
+      return
+    const { ref, target, origin } = lineVisit
+    setLineVisit(undefined)
+    if (
+      revision.branch !== ref.branch ||
+      revision.commits[frame.index].id !== ref.id ||
+      (!frame.overflow && !frame.files.some((f) => f.path === target.path))
+    ) {
+      setError('无法定位该版本的源码。')
+      return
+    }
+    fromDiff.current = origin
+    enter(target.path, target.line)
+  }, [lineVisit, comparison, engine, revision, frame, opening, app.goal])
+  useEffect(() => {
+    if (!revision || !frame || opening || !engine) return
+    const save = () =>
+      remember({
+        request: {
+          path: revision.demo ? undefined : localPath || undefined,
+          demo: revision.demo,
+          scope: revision.demo ? undefined : revision.scope,
+          theme: revision.theme,
+          branch: revision.branch,
+          anchor: revision.anchor,
+          commit: revision.commits[frame.index].id,
+        },
+        selected: selected ?? undefined,
+        layers,
+        study,
+        back: revision.anchor ? back : undefined,
+        district: district ?? undefined,
+        speed: app.speed,
+        skip: app.skip,
+        reading: inside || entering ? reading.current : undefined,
+        fromDiff: inside || entering ? fromDiff.current : undefined,
+        review: comparison
+          ? { ...(activeReview.current ?? comparison), camera: engine.rig.bookmark() }
+          : undefined,
+        camera: comparison ? undefined : engine.rig.bookmark(),
+      })
+    save()
+    window.addEventListener('pagehide', save)
+    return () => window.removeEventListener('pagehide', save)
+  }, [
+    revision,
+    frame,
+    selected,
+    layers,
+    inside,
+    entering,
+    engine,
+    opening,
+    localPath,
+    study,
+    back,
+    district,
+    comparison,
+    walking,
+    app.speed,
+    app.skip,
+  ])
   useLayoutEffect(() => engine?.setLayers(layers), [engine, layers])
   useLayoutEffect(() => engine?.setCovered(!!popup || opening), [engine, popup, opening])
-  useLayoutEffect(() => engine?.setSelection(selected, tracing), [engine, selected, tracing])
+  useLayoutEffect(() => {
+    if (!study && !comparison) engine?.setSelection(selected, tracing)
+  }, [engine, selected, tracing, study, comparison])
   useEffect(() => {
     if (!menu) return
     const outside = (e: PointerEvent) => {
@@ -200,16 +389,20 @@ function App() {
         !view ||
         opening ||
         entering ||
-        (e.target as HTMLElement).closest('input,textarea,dialog,[role=dialog]')
+        (e.target as HTMLElement).closest('input,select,textarea,dialog,[role=dialog]')
       )
         return
       if (e.key === 'Escape') {
+        if (comparison) {
+          review(undefined)
+          return
+        }
         if (menu) setMenu(false)
         else if (walking) engine?.rig.setWalk(false)
         else closePanel()
         return
       }
-      if (walking) return
+      if (walking || comparison) return
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK') {
         e.preventDefault()
         show('search')
@@ -234,13 +427,13 @@ function App() {
     return () => window.removeEventListener('keydown', key)
   })
 
-  const districtCount = frame && new Set(frame.files.map((f) => folder(f.path))).size
-  const hide = !!inside || entering
+  const districtCount = useMemo(() => frame && new Set(frame.files.map((f) => folder(f.path))).size, [frame])
+  const hide = !!inside || entering || !!lineVisit
   const walkingMode = () => {
     if (!frame?.files.length || !engine) return
     setMenu(false)
     setPlaying(false)
-    engine.beginWalk(selected)
+    engine.beginWalk(study?.path ?? selected)
     closePanel()
   }
   const hudClass =
@@ -256,7 +449,7 @@ function App() {
       />
       <div className="pins" ref={pins} aria-hidden={hide} inert={hide || opening || !!popup} />
       <div className="tip" ref={hint} hidden />
-      <div className={hudClass} inert={hide || opening}>
+      <div className={hudClass} inert={hide || opening || !!comparison} hidden={!!comparison}>
         <button
           className="compass"
           title="恢复初始朝向"
@@ -322,6 +515,26 @@ function App() {
                   <kbd>{navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}</kbd>
                   <kbd>K</kbd>
                 </button>
+                <button
+                  className="map-action action-study"
+                  aria-label="城市分析"
+                  title="行政区、业务路线与城市健康"
+                  aria-expanded={!!study}
+                  disabled={!frame.files.length}
+                  onClick={() => (study ? closePanel() : explore('areas', selected ?? undefined))}
+                >
+                  <ChartNoAxesCombined size={17} />
+                  <span>分析</span>
+                </button>
+                <button
+                  className="map-action action-compare"
+                  aria-label="版本对比"
+                  title="版本对比"
+                  onClick={() => compare()}
+                >
+                  <GitCompareArrows size={17} />
+                  <span>对比</span>
+                </button>
                 {!!guide?.places.length && (
                   <button
                     className="map-action guide-button"
@@ -334,6 +547,7 @@ function App() {
                   </button>
                 )}
                 <MapControls
+                  health={() => explore('health', study?.path ?? selected ?? undefined)}
                   links={frame.links}
                   engine={engine}
                   menu={menu}
@@ -348,7 +562,15 @@ function App() {
                 </IconButton>
               </div>
             </header>
-            <div className="totals" aria-label="当前城市统计">
+            {revision.anchor && (
+              <button
+                className="surface anchor-back"
+                onClick={() => void visit(back ?? { branch: revision.branch, id: '' })}
+              >
+                <GitMerge size={14} /> 返回 {back?.branch ?? revision.branch} 主线
+              </button>
+            )}
+            <div className="totals" aria-label="当前城市统计" hidden={!!frame.overflow}>
               <span>
                 <b>{districtCount}</b> 街区
               </span>
@@ -359,24 +581,53 @@ function App() {
                 <b>{frame.files.reduce((n, f) => n + f.lines, 0).toLocaleString()}</b> 行代码
               </span>
             </div>
-            {!frame.files.length && (
-              <div className="card-message surface">
-                <b>这个版本还没有源码建筑</b>
+            {frame.overflow ? (
+              <div className="card-message surface overflow-card">
+                <b>文件模式 · {frame.overflow.total.toLocaleString()} 个源码文件</b>
                 <p>
-                  {frame.excludedGenerated > 0 &&
-                    '已排除 ' + frame.excludedGenerated.toLocaleString() + ' 个自动生成的文件。'}
-                  {frame.skipped
-                    ? '有文件过大或属于二进制文件。'
-                    : frame.omissions?.unsupported
-                      ? '这里的文件类型暂未支持。试试其他源码目录。'
-                      : '试试拖动时间轴，或切换到其他分支。'}
+                  {frame.overflow.reason === 'count' ? '此版本超过 4,000 栋。' : '此版本的源码超过 96 MiB。'}
+                  仍可搜索和阅读源码、对比版本或继续播放。选择子目录可以生成较小的城市。
                 </p>
-                <button className="minor" onClick={() => show('history')}>
-                  查看提交
+                <button className="primary" onClick={() => show('search')}>
+                  浏览文件
+                </button>
+                <button className="minor" onClick={() => show('repo')}>
+                  选择子目录
                 </button>
               </div>
+            ) : (
+              !frame.files.length && (
+                <div className="card-message surface">
+                  <b>这个版本还没有源码建筑</b>
+                  <p>
+                    {frame.excludedGenerated > 0 &&
+                      '已排除 ' + frame.excludedGenerated.toLocaleString() + ' 个自动生成的文件。'}
+                    {frame.skipped
+                      ? '有文件过大或属于二进制文件。'
+                      : frame.omissions?.unsupported
+                        ? '这里的文件类型暂未支持。试试其他源码目录。'
+                        : '试试拖动时间轴，或切换到其他分支。'}
+                  </p>
+                  <button className="minor" onClick={() => show('history')}>
+                    查看提交
+                  </button>
+                </div>
+              )
             )}
-            {file ? (
+            {study && engine && frame.files.length ? (
+              <Study
+                view={view}
+                engine={engine}
+                state={study}
+                set={(s) => {
+                  setPlaying(false)
+                  setStudy(s)
+                }}
+                read={enter}
+                seek={app.seek}
+                close={closePanel}
+              />
+            ) : file ? (
               <Inspector
                 key={file.path}
                 file={file}
@@ -384,6 +635,7 @@ function App() {
                 close={closePanel}
                 choose={(p) => choose(p, true)}
                 trace={setTracing}
+                routes={() => explore('routes', file.path)}
                 enter={() => enter(file.path)}
                 focus={() => engine?.locate(file.path)}
                 openDistrict={openDistrict}
@@ -402,6 +654,7 @@ function App() {
               app={app}
               history={() => show('history')}
               changes={() => show('changes')}
+              merge={() => show('merge')}
               startTour={() => {
                 pendingSelection.current = null
                 closePanel()
@@ -421,12 +674,25 @@ function App() {
           />
         )}
       </div>
-      {view && inside && frame?.files.some((f) => f.path === inside) && (
+      {view && comparison && (
+        <ReviewMode
+          view={view}
+          initial={comparison}
+          report={reportReview}
+          engine={engine}
+          selection={mapPick}
+          close={() => review(undefined)}
+          visit={(r, target) => void visit(r, target)}
+        />
+      )}
+      {view && inside && (frame?.overflow || frame?.files.some((f) => f.path === inside)) && (
         <Suspense fallback={<div className="loader surface">正在进入建筑…</div>}>
           <Reader
             engine={engine}
             view={view}
             initial={inside}
+            initialLine={reading.current?.line}
+            report={report}
             close={exit}
             pending={app.goal !== frame.index}
             message={error}
@@ -465,7 +731,17 @@ function App() {
           }}
         />
       )}
-      {frame && (popup === 'search' || popup === 'places') && (
+      {view && frame?.overflow && popup === 'search' && (
+        <Catalog
+          view={view}
+          close={closePopup}
+          read={(path) => {
+            closePopup()
+            enter(path)
+          }}
+        />
+      )}
+      {frame && !frame.overflow && (popup === 'search' || popup === 'places') && (
         <SearchDialog
           landmarks={popup === 'places'}
           frame={frame}
@@ -479,12 +755,15 @@ function App() {
       {popup === 'changes' && view && (
         <ChangeDialog
           view={view}
+          compare={() => compare()}
+          merge={() => show('merge')}
           close={closePopup}
           history={() => show('history')}
           go={(index, path) => {
             closePopup()
             if (index === frame?.index) {
-              if (frame.files.some((f) => f.path === path)) choose(path, true)
+              if (frame.overflow) enter(path)
+              else if (frame.files.some((f) => f.path === path)) choose(path, true)
               else setError('该文件过大或为二进制文件，当前版本无法预览。')
             } else {
               pendingSelection.current = { index, path }
@@ -494,6 +773,14 @@ function App() {
         />
       )}
       {popup === 'history' && <CommitDialog app={app} close={closePopup} />}
+      {popup === 'merge' && view && (
+        <MergeDialog
+          view={view}
+          close={closePopup}
+          compare={compare}
+          visit={(id) => void visit({ id, anchor: id, branch: view.revision.branch })}
+        />
+      )}
       {view && popup === 'help' && <Help view={view} close={closePopup} />}
       {!view && !opening && !popup && (
         <div className="card-message surface">

@@ -13,7 +13,7 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('请提
 const openBrowser = process.platform === 'darwin' && args.includes('--open')
 const arg = args.find((p) => !p.startsWith('--'))
 const root = fileURLToPath(new URL('..', import.meta.url))
-const dist = join(root, 'dist')
+const dist = join(root, 'dist', 'client')
 const services = api(arg && resolve(arg))
 const mime: Record<string, string> = {
   '.js': 'text/javascript',

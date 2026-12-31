@@ -64,6 +64,14 @@ test('crossing the file limit and returning leaves all existing addresses valid'
   assert.equal(ledger.at('main.go', 2)?.lot, wholeBlock)
   assert.deepEqual(ledger.at('main.go', 2), ledger.at('main.go', 0))
   assert.equal(ledger.at('domain/f1.ts', 2), undefined)
+  assert.equal(ledger.at('domain/f0.ts', 2)?.born, 1)
+  const shared = new Parcels(
+    [edits('main.go', ...names), edits('domain/f0.ts', '-domain/f1.ts')],
+    '',
+    undefined,
+    Parcels.registry([], ''),
+  )
+  assert.equal(shared.at('domain/f0.ts', 1)?.born, 0)
   const active = ['main.go', ...names.filter((x) => x !== 'domain/f1.ts')].map((p) =>
     file(p, ledger.at(p, 2)),
   )

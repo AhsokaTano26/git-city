@@ -1,6 +1,7 @@
 /** Data shared by the local Git reader and the canvas. All paths use Git's '/' separator. */
 export interface Commit {
   id: string
+  parents?: string[]
   time: number
   author: string
   message: string
@@ -22,9 +23,12 @@ export interface Revision {
   commits: Commit[]
   shallow: boolean
   canPickDirectory: boolean
+  anchor?: string
 }
 
 export interface SourceFile {
+  /** A removed site, drawn only on the comparison map. */
+  ghost?: boolean
   parcel?: Parcel
   path: string
   hash: string
@@ -51,6 +55,14 @@ export interface Connection {
   names: string[]
   module?: string
   inferred?: boolean
+  /** Exact declaration chosen per symbol, including disambiguated methods. */
+  declarations?: {
+    name: string
+    line: number
+    receiver?: string
+    callLine?: number
+    callers?: [owner: number, site: number][]
+  }[]
 }
 
 export interface Edit {
@@ -73,18 +85,34 @@ export interface Snapshot {
   skipped: number
   omissions?: { binary: number; oversized: number; unsupported: number }
   edits: Edit[]
+  overflow?: { total: number; reason: 'count' | 'bytes' }
+  business?: BusinessLink[]
 }
 
 export interface OutlineItem {
   name: string
+  receiver?: string
   line: number
   kind: 'function' | 'class' | 'type'
 }
 
 export interface DocumentContent {
+  file?: SourceFile
   content: string
   outline: OutlineItem[]
-  occurrences: { target: string; name: string; line: number }[]
+  occurrences: { target: string; name: string; line: number; targetLine?: number; receiver?: string }[]
+}
+
+export interface BusinessLink {
+  kind: 'startup' | 'rpc' | 'implements' | 'schema'
+  from: string
+  to: string
+  name: string
+  line: number
+  targetLine: number
+  /** Enclosing handler from the syntax tree. */
+  callerLine?: number
+  inferred?: boolean
 }
 
 export type OpenOptions = {
@@ -93,6 +121,8 @@ export type OpenOptions = {
   scope?: string
   branch?: string
   session?: string
+  anchor?: string
+  commit?: string
   demo?: boolean
 }
 

@@ -34,25 +34,28 @@ function arrival(path: string, scope: string, entry?: boolean): Arrival {
   }
 }
 
-/** Replay additions and removals in first-parent order. No placement decision
- * depends on the opening commit, the order of seeks or a future branch tip.
- * One record per birth, never a copy of the city per commit. */
+/** Replay additions and removals in first-parent order. A shared ledger
+ * supplies the same address across branch timelines. Each timeline keeps
+ * its own dates and a single record per birth. */
 export class Parcels {
   private births = new Map<string, Parcel[]>()
   private ended = new WeakMap<Parcel, number>()
   private removals = new Map<number, Parcel[]>()
 
-  constructor(changes: Change[], scope = '', hints?: Map<string, boolean | undefined>) {
+  private reserve: (paths: Iterable<string>) => void
+  constructor(changes: Change[], scope = '', hints?: Map<string, boolean | undefined>, ledger?: Parcels) {
     const live = new Map<string, { parcel: Parcel; cell: Cell }>()
-    const waiting = new Set<string>()
+    // A file can be born in a frame that only has a catalog. Keep its
+    // original date through edits until the map can assign it an address.
+    const waiting = new Map<string, number>()
     const open = new Set<Cell>()
     const centers = new Map<string, Cell>()
     const lastLot = new Map<string, Cell>()
     let radius = -1
     const expand = () => {
       radius++
-      for (let i = -radius; i <= radius; i++)
-        for (let j = -radius; j <= radius; j++) {
+      for (let i = 0 - radius; i <= radius; i++)
+        for (let j = 0 - radius; j <= radius; j++) {
           if (Math.max(Math.abs(i), Math.abs(j)) !== radius) continue
           if (i === publicGarden.i && j === publicGarden.j) continue
           open.add({ i, j, used: 0, area: '' })
@@ -121,16 +124,22 @@ export class Parcels {
       if (!this.births.has(path)) this.births.set(path, [])
       this.births.get(path)!.push(parcel)
     }
-    for (const [index, change] of changes.entries()) {
-      for (const [path, hash] of change.updates) {
-        if (!hash) release(path, index)
-        else if (!live.has(path)) waiting.add(path)
-      }
+    const allocate = () => {
       const size = live.size + waiting.size
-      // Oversize frames cannot be displayed. Do not spend quadratic work
-      // assigning plots to them. Surviving tenants keep their old lease.
-      if (!waiting.size || size > maxBuildings) continue
-      const next = [...waiting].map((path) => arrival(path, scope, hints?.get(path)))
+      if (!waiting.size) return
+      if (ledger) {
+        ledger.reserve(waiting.keys())
+        for (const [path, born] of waiting) {
+          const parcel = { ...ledger.at(path, 0)!, born }
+          const cell = { i: parcel.i, j: parcel.j, area: '', used: 15 }
+          live.set(path, { parcel, cell })
+          if (!this.births.has(path)) this.births.set(path, [])
+          this.births.get(path)!.push(parcel)
+        }
+        waiting.clear()
+        return
+      }
+      const next = [...waiting.keys()].map((path) => arrival(path, scope, hints?.get(path)))
       const civicCount = next.filter((n) => n.publicSite).length
       const extent = Math.max(1, Math.ceil((Math.sqrt(size / 4 + civicCount * 0.75 + 2) - 1) / 2))
       while (radius < extent) expand()
@@ -141,9 +150,28 @@ export class Parcels {
           byName(a.area, b.area) ||
           byName(a.path, b.path),
       )
-      for (const item of next) settle(item, index, extent)
+      for (const item of next) settle(item, waiting.get(item.path)!, extent)
       waiting.clear()
     }
+    this.reserve = (paths) => {
+      for (const path of paths) if (!live.has(path)) waiting.set(path, 0)
+      allocate()
+    }
+    for (const [index, change] of changes.entries()) {
+      for (const [path, hash] of change.updates) {
+        if (!hash) release(path, index)
+        else if (!live.has(path) && !waiting.has(path)) waiting.set(path, index)
+      }
+      if (live.size + waiting.size <= maxBuildings) allocate()
+    }
+  }
+
+  /** Anchor a repository on its default tip, then reserve each path once.
+   * A branch owns its lease dates, the repository owns the street address. */
+  static registry(paths: Iterable<string>, scope: string, hints?: Map<string, boolean | undefined>) {
+    const ledger = new Parcels([], scope, hints)
+    ledger.reserve(paths)
+    return ledger
   }
 
   at(path: string, index: number) {

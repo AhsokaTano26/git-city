@@ -60,6 +60,7 @@ export function Inspector({
   frame,
   choose,
   trace,
+  routes,
   close,
   enter,
   focus,
@@ -70,6 +71,7 @@ export function Inspector({
   frame: Snapshot
   choose: (path: string) => void
   trace: (path: string | null) => void
+  routes: () => void
   close: () => void
   enter: () => void
   time: number
@@ -133,6 +135,9 @@ export function Inspector({
           <DoorOpen size={18} />
           进入建筑
         </button>
+        <IconButton label="业务路线" onClick={routes}>
+          <Route size={18} />
+        </IconButton>
         <IconButton label="定位建筑" onClick={focus}>
           <Crosshair size={19} />
         </IconButton>

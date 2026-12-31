@@ -1,15 +1,21 @@
 import { posix } from 'node:path'
 import { folder } from '../shared/model.ts'
 import { boundedSet } from '../shared/cache.ts'
+import { pathResolver, type PathResolver } from './paths.ts'
 import type { git as runGit, readBlobs as fetchBlobs } from './git.ts'
 
 export interface Manifests {
   modules: Map<string, string>
   entries: Set<string>
+  resolve?: PathResolver
 }
 
 export function manifestFor(path: string) {
-  return path.endsWith('.go') ? 'go.mod' : /\.[cm]?[jt]sx?$/.test(path) ? 'package.json' : null
+  return path.endsWith('.go')
+    ? 'go.mod'
+    : /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/.test(path)
+      ? 'package.json'
+      : null
 }
 
 function packageEntries(raw: string) {
@@ -45,6 +51,11 @@ export function manifestReader(root: string, git: typeof runGit, readBlobs: type
         const name = posix.join(dir, type)
         if (wanted.has(name)) break
         wanted.add(name)
+        if (type === 'package.json') {
+          wanted.add(posix.join(dir, 'tsconfig.json'))
+          wanted.add(posix.join(dir, 'jsconfig.json'))
+          wanted.add(posix.join(dir, 'tsconfig.base.json'))
+        }
         if (dir === '.') break
       }
     }
@@ -63,6 +74,7 @@ export function manifestReader(root: string, git: typeof runGit, readBlobs: type
     }
     const missing = [...new Set([...ids.values()].filter((id) => !cache.has(id)))]
     const data = await readBlobs(root, missing)
+    const configs = new Map<string, string>()
     for (const [name, id] of ids) {
       const raw = data.get(id) ?? cache.get(id)
       if (!raw) continue
@@ -70,6 +82,8 @@ export function manifestReader(root: string, git: typeof runGit, readBlobs: type
       if (name.endsWith('go.mod')) {
         const mod = /^\s*module\s+"?([^"\s]+)"?/m.exec(raw)?.[1]
         if (mod) modules.set(dir, mod)
+      } else if (!name.endsWith('package.json')) {
+        configs.set(name, raw)
       } else {
         for (const rel of packageEntries(raw)) {
           const clean = posix.normalize(rel)
@@ -78,6 +92,6 @@ export function manifestReader(root: string, git: typeof runGit, readBlobs: type
       }
     }
     for (const [id, raw] of data) boundedSet(cache, id, raw, 128)
-    return { modules, entries }
+    return { modules, entries, resolve: configs.size ? pathResolver(configs) : undefined }
   }
 }

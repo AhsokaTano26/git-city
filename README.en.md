@@ -1,0 +1,79 @@
+<h1 align="center">
+  <img src="docs/images/git-city.svg" width="100%" alt="Git City">
+</h1>
+
+<p align="center">
+  Explore Git history as a 3D city.<br>
+  Step inside a building to read the code at any commit.
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/images/timeline.webp">10s demo</a> ·
+  <a href="docs/guide.md">Guide (中文)</a> ·
+  <a href="README.md">中文</a>
+</p>
+
+## Quick start
+
+You'll need Node.js 22.18 or later, npm, Git, and a browser with WebGL 2.
+
+```sh
+git clone https://github.com/AhsokaTano26/git-city.git
+cd git-city
+npm ci
+npm start
+```
+
+Open [127.0.0.1:4178](http://127.0.0.1:4178/). The first run builds the app and loads an offline copy of Chart.js. On macOS, you can also double-click `启动 Git 城市.command` after cloning.
+
+**To explore your own repository**, click the repository name at the top left, paste its absolute path, and select **生成城市**. For a large project, try entering `src` or `packages/core` in **源码目录** first.
+
+Git City reads committed history locally. It never checks out a branch, runs code from the target repository, or uploads your source.
+
+## A walk through Chart.js
+
+[![Chart.js 4.4.0 at dusk. Bridges link the core, helpers and types neighborhoods. Click to watch ten years of history.](docs/images/city.webp)](docs/images/timeline.webp)
+
+[The first Chart.js commit](https://github.com/chartjs/Chart.js/commit/a9dcf88378a1e626fc4cf58c8708053ffbe89cf7) put one building on the map in 2013. Ten years later, [version 4.4.0](https://github.com/chartjs/Chart.js/commit/7ccd4a2d1463b0c5082de2538857554d9428d8d3) spans **10 neighborhoods, 89 buildings, and 23,915 lines of code**.
+
+The interface is in Chinese. The labels below match the buttons in the app.
+
+### Line 94 is on the second floor
+
+At the default commit, `7ccd4a2`, click **漫游** to start outside `core.controller.js`. Press `E` to enter, then select `determineLastEvent` in the outline (**大纲**). [Line 94](https://github.com/chartjs/Chart.js/blob/7ccd4a2d1463b0c5082de2538857554d9428d8d3/src/core/core.controller.js#L94) lights up, and the window looks out onto the street from the second floor. Scroll to the end of the file to reach floor 19.
+
+<p>
+  <a href="docs/images/entrance.webp"><img src="docs/images/entrance.webp" width="49%" alt="Street view of the entrance to core.controller.js, with a prompt to press E"></a>
+  <a href="docs/images/reader.webp"><img src="docs/images/reader.webp" width="49%" alt="The reader on floor two with determineLastEvent highlighted on line 94"></a>
+</p>
+
+### Visit a demolished building
+
+Press `Esc` twice to return to the map. Click the short commit hash on the timeline, search for `d6ac7d8`, select it, then click **下一次提交** to advance to [`aa652df`](https://github.com/chartjs/Chart.js/commit/aa652df240a98a5283381591bed0bca555cc5b55). The building count drops from 53 to 46.
+
+Click **对比** to see the seven missing buildings outlined in red. Select `Chart.Bar.js` in the change list, then click a line number on the left of the diff to read all 11 lines before the file was deleted.
+
+<p>
+  <a href="docs/images/compare.webp"><img src="docs/images/compare.webp" width="49%" alt="The comparison view marks seven demolished buildings with red outlines"></a>
+  <a href="docs/images/diff.webp"><img src="docs/images/diff.webp" width="49%" alt="All 11 removed lines of Chart.Bar.js with links to the previous revision"></a>
+</p>
+
+## Reading the map
+
+Directories form neighborhoods. Each source file gets a building whose height reflects its line count. Roads trace calls between files, and subway lines trace module dependencies. Switch branches in the same session and each path keeps its address.
+
+- **Replay history** with **从头巡览** or step through commits using `←` and `→`.
+- **Find a file** with `⌘ K` or `Ctrl K`. Press Enter to locate it, then click **进入建筑** to read it.
+- **Find the entry point** by looking for the gold City Hall (**市政厅**). In a Go project it might be `cmd/app/main.go`.
+- **Trace a call** through **分析 → 业务路线 → 两点寻路**. Follow links between calls, RPCs, and interface declarations.
+- **Find hotspots** under **分析 → 城市健康**. See which files changed most often, who changed them, and when they first appeared.
+- **Compare branches** in **对比** by picking a branch and a commit for each side. In a local repository, you can also explore the commits brought in by a merge.
+
+Git City filters [generated files](server/generated.ts) by default and uses syntax trees for Go, JavaScript, and TypeScript. Static relationships may differ from runtime behavior. See the [recognized file types](server/languages.ts) and [analysis limits (中文)](docs/guide.md#解析范围).
+
+## Development and license
+
+Use `npm run dev` for local development, `npm test` for the test suite, and `npm run test:browser` for desktop and touch tests in Chrome. [Build and test guide (中文)](docs/guide.md#开发和验证) · [CI](https://github.com/AhsokaTano26/git-city/actions/workflows/ci.yml)
+
+[MIT](LICENSE) © Tano · The bundled [Chart.js](https://github.com/chartjs/Chart.js) demo retains its [original license and copyright notice](demo/LICENSE-Chart.js.txt).

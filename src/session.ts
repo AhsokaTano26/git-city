@@ -1,0 +1,125 @@
+import type { OpenOptions } from '../shared/model.ts'
+import type { CameraPosition } from './city/camera.ts'
+import type { Layers } from './city/transport.ts'
+import type { RouteKind } from './city/atlas.ts'
+import type { HeatMode, Period, ComparisonRequest, Delta, Endpoint } from '../shared/review.ts'
+
+export interface Navigation {
+  from?: string
+  to?: string
+  choose?: 'from' | 'to'
+  imports?: boolean
+}
+export function waypoint(nav: Navigation, path: string): Navigation {
+  const side = nav.choose ?? (nav.from ? 'to' : 'from')
+  const other = side === 'from' ? 'to' : 'from'
+  return { ...nav, [side]: path, choose: nav[other] ? undefined : other }
+}
+export interface StudyState {
+  tab: 'areas' | 'routes' | 'health'
+  path?: string
+  area?: string
+  areaQuery?: string
+  route?: string
+  routeType?: RouteKind | ''
+  routeQuery?: string
+  nav?: Navigation
+  mode?: HeatMode
+  period?: Period
+  author?: string
+  includeMerged?: boolean
+  hideTests?: boolean
+  heatQuery?: string
+  heatBucket?: string
+}
+
+export interface ReviewState {
+  request: ComparisonRequest
+  side?: 'A' | 'B' | 'changes'
+  kind?: Delta['kind']
+  query?: string
+  path?: string
+  diff?: string
+  camera?: CameraPosition
+}
+export interface Reading {
+  path: string
+  line?: number
+}
+export interface Resume {
+  request: OpenOptions
+  selected?: string
+  district?: string
+  back?: Endpoint
+  review?: ReviewState
+  fromDiff?: ReviewState
+  speed?: number
+  skip?: boolean
+  reading?: Reading
+  camera?: CameraPosition
+  layers?: Layers
+  study?: StudyState
+}
+const key = 'git-city.tab.v1'
+
+/** Deliberately tab-local. Never persist source, diffs, or transient server IDs. */
+export function resume(): Resume | undefined {
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (!raw) return
+    const data = JSON.parse(raw)
+    if (!data?.request || typeof data.request.commit !== 'string' || typeof data.request.branch !== 'string')
+      return
+    const validEndpoint = (v: Endpoint) => v && typeof v.id === 'string' && typeof v.branch === 'string'
+    for (const key of ['review', 'fromDiff']) {
+      const review = data[key]
+      if (
+        review &&
+        (!validEndpoint(review.request?.left) ||
+          !validEndpoint(review.request?.right) ||
+          (review.query !== undefined && typeof review.query !== 'string') ||
+          (review.side && !['A', 'B', 'changes'].includes(review.side)))
+      )
+        delete data[key]
+    }
+    if (
+      data.study &&
+      (!['areas', 'health', 'routes'].includes(data.study.tab) ||
+        ['areaQuery', 'routeQuery', 'heatQuery', 'path', 'area', 'author'].some(
+          (k) => data.study[k] !== undefined && typeof data.study[k] !== 'string',
+        ) ||
+        (data.study.period !== undefined && ![0, 30, 90].includes(data.study.period)) ||
+        (data.study.routeType &&
+          !['startup', 'rpc', 'implements', 'schema', 'call', 'import'].includes(data.study.routeType)) ||
+        (data.study.mode && !['changes', 'age', 'authors', 'incoming', 'recency'].includes(data.study.mode)))
+    )
+      delete data.study
+    if (
+      data.layers &&
+      ['labels', 'calls', 'traffic', 'all', 'metro', 'daylight'].some(
+        (k) => typeof data.layers[k] !== 'boolean',
+      )
+    )
+      delete data.layers
+    if (
+      data.reading &&
+      (typeof data.reading.path !== 'string' ||
+        (data.reading.line !== undefined &&
+          (!Number.isSafeInteger(data.reading.line) || data.reading.line < 1)))
+    )
+      delete data.reading
+    if (![0, 0.5, 1, 2, 4, 8].includes(data.speed)) delete data.speed
+    if (typeof data.skip !== 'boolean') delete data.skip
+    return data
+  } catch {
+    return
+  }
+}
+
+export function remember(state: Resume) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(state))
+  } catch {
+    // Browsing still works with storage disabled.
+  }
+}

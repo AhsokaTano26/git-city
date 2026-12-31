@@ -8,6 +8,7 @@ import {
   SkipBack,
   SkipForward,
   GitCommitHorizontal,
+  GitMerge,
   FileDiff,
 } from 'lucide-react'
 import { date } from '../client.ts'
@@ -29,9 +30,10 @@ interface Props {
   app: RepositoryState
   history: () => void
   changes: () => void
+  merge: () => void
   startTour: () => void
 }
-export function Timeline({ app, history, changes, startTour }: Props) {
+export function Timeline({ app, history, changes, merge, startTour }: Props) {
   const { revision, frame } = app.view!
   const { commits } = revision
   const { goal, playing, speed, setSpeed, seek, toggle } = app
@@ -166,6 +168,18 @@ export function Timeline({ app, history, changes, startTour }: Props) {
               {current.added > 0 && <em className="positive">+{current.added}</em>}
               {current.edited > 0 && <span>~{current.edited}</span>}
               {current.removed > 0 && <em className="negative">−{current.removed}</em>}
+            </button>
+          )}
+          {!revision.demo && (current.parents?.length ?? 0) > 1 && (
+            <button
+              className="merge-badge"
+              disabled={frame.index !== goal}
+              title="展开合并记录"
+              aria-label="查看合并记录"
+              onClick={merge}
+            >
+              <GitMerge size={14} />
+              <span>合并</span>
             </button>
           )}
           <span className="author" title={current.author}>

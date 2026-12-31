@@ -1,6 +1,6 @@
 {
   "name": "git-city",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
   "description": "Turn local Git history into an explorable 3D city.",
@@ -21,6 +21,7 @@
   "dependencies": {
     "@lezer/common": "^1.5.7",
     "@lezer/go": "^1.0.1",
+    "diff": "^8.0.4",
     "highlight.js": "^11.11.1",
     "lucide-react": "^0.577.0",
     "react": "^19.2.0",

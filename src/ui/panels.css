@@ -20,6 +20,14 @@
 .menu.up {
   bottom: calc(100% + 12px);
 }
+.pager {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 16px;
+  color: var(--gray);
+  font: 13px var(--mono);
+}
 .menu.layer-menu {
   width: min(259px, calc(100vw - 22px));
   top: calc(100% + 9px);

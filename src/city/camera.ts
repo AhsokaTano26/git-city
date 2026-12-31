@@ -13,6 +13,17 @@ export interface CameraEvents {
 
 const clamp = T.MathUtils.clamp
 export const START_AZ = 0.6
+export interface CameraPosition {
+  frame?: PanelFrame
+  panel?: boolean
+  walk?: { feet: number[]; yaw: number; pitch: number; overview: boolean }
+  aim: number[]
+  zoom: number
+  yaw: number
+  pitch: number
+  offset: number
+  shift: number
+}
 const START_TILT = 0.496
 const EYE = 1.16
 const vec = new T.Vector3()
@@ -73,7 +84,9 @@ export function landmarkView(plan: Plan, site: Site, range: number) {
   return pose
 }
 
+type PanelFrame = { mode: 'study' | 'review'; paths?: string[] }
 export class CameraRig {
+  private framing?: PanelFrame
   camera = new T.PerspectiveCamera(20, 1, 0.09, 5300)
   width = 1
   height = 1
@@ -142,11 +155,71 @@ export class CameraRig {
   setJoystick(x: number, y: number) {
     this.pointerAxis = { x, y }
   }
-  setPlan(plan: Plan) {
+  bookmark(): CameraPosition | undefined {
+    if ((this.autoFit && !this.walking) || !this.plan) return
+    return {
+      frame: this.walking ? undefined : this.framing,
+      panel: this.panelOpen,
+      walk: this.walking
+        ? { feet: this.feet.toArray(), yaw: this.yaw, pitch: this.pitch, overview: this.autoFit }
+        : undefined,
+      aim: this.aim.toArray(),
+      zoom: this.zoom,
+      yaw: this.walking ? this.pose.yaw : this.yaw,
+      pitch: this.walking ? this.pose.pitch : this.pitch,
+      offset: this.offset,
+      shift: this.goalShift,
+    }
+  }
+  restore(p: CameraPosition) {
+    if (
+      !this.plan ||
+      !Array.isArray(p.aim) ||
+      p.aim.length !== 3 ||
+      ![...p.aim, p.zoom, p.yaw, p.pitch, p.shift, p.offset].every(Number.isFinite)
+    )
+      return
+    if (
+      p.frame &&
+      (p.frame.mode === 'study' || p.frame.mode === 'review') &&
+      (!p.frame.paths || Array.isArray(p.frame.paths))
+    ) {
+      this.reset(true, p.frame)
+      return
+    }
+    this.autoFit = false
+    this.framing = undefined
+    this.panelOpen = !!p.panel
+    this.landmark = undefined
+    this.orientation = undefined
+    this.aim.fromArray(p.aim)
+    this.center.copy(this.aim)
+    this.zoom = this.distance = clamp(p.zoom, 5.8, this.fitDistance * 3)
+    this.pitch = p.pitch
+    this.yaw = p.yaw
+    this.shift = this.goalShift = clamp(p.shift, -1, 1)
+    this.offset = clamp(p.offset, -1, 1)
+    const w = p.walk
+    if (
+      !w ||
+      !Array.isArray(w.feet) ||
+      w.feet.length !== 3 ||
+      ![...w.feet, w.pitch, w.yaw].every(Number.isFinite)
+    )
+      return
+    if (w.overview) this.reset(true)
+    if (!this.walkable(w.feet[0], w.feet[2]) || !this.plan.sites.size) return
+    this.setWalk(true)
+    this.feet.fromArray(w.feet)
+    this.yaw = w.yaw
+    this.pitch = clamp(w.pitch, -1.4, 1.31)
+    this.update(0, performance.now())
+  }
+  setPlan(plan: Plan, keepCamera = false) {
     const previous = this.plan
     this.plan = plan
     if (this.walking && !this.walkable(this.feet.x, this.feet.z)) this.setWalk(false)
-    if (this.walking) return
+    if (this.walking || keepCamera) return
     // A long seek can remove the entire neighborhood under the camera. Preserve an
     // intentional close-up only when its point of interest is still on the island.
     const lost =
@@ -162,7 +235,8 @@ export class CameraRig {
   resize(width: number, height: number) {
     this.width = width
     this.height = height
-    if (this.autoFit && this.plan && !this.walking) this.reset(true)
+    if (this.framing && this.plan && !this.walking) this.reset(true, this.framing)
+    else if (this.autoFit && this.plan && !this.walking) this.reset(true)
     else if (this.panelOpen && !this.walking) {
       const place = this.landmark && this.plan?.sites.get(this.landmark)
       if (place && place.use.landmark) this.faceLandmark(place)
@@ -174,22 +248,42 @@ export class CameraRig {
     return this.height <= 530 && this.width > this.height ? 29 : mobile ? 96 : 61
   }
 
-  reset(immediate = false) {
+  reset(immediate = false, panel?: PanelFrame) {
     if (!this.plan) return
     if (this.walking) this.setWalk(false)
-    this.autoFit = true
+    this.framing = panel
+    this.autoFit = !panel
     this.orientation = undefined
     this.landmark = undefined
-    this.panelOpen = false
+    this.panelOpen = !!panel
     const w = this.width,
       h = this.height,
       small = w < 720 && h > w
     this.yaw = small ? 1.14 : START_AZ
-    const bottom = h <= 530 && w > h ? 72 : w <= 720 ? 141 : 108
-    const top = h <= 530 && w > h ? 42 : w <= 720 ? 48 : 56
+    const short = h <= 530 && w > h
+    let bottom = short ? 72 : w <= 720 ? 141 : 108
+    let top = short ? 42 : w <= 720 ? 48 : 56
+    let right = 0
+    const { blocks, sites } = this.plan
+    const group = panel?.paths?.map((path) => sites.get(path)).filter((s): s is Site => !!s)
+    if (panel) {
+      if (panel.mode === 'review') {
+        top = this.bottomPanel ? 115 : short ? 44 : 68
+        bottom = this.bottomPanel ? h * 0.46 + 9 : short ? 54 : 76
+      } else if (this.bottomPanel) bottom += clamp(0.43 * h, 225, 420) + 12
+      if (!this.bottomPanel)
+        right = short ? Math.min(w * 0.47, 320) + 7 : clamp(0.275 * w, 312, 376) + clamp(0.0162 * w, 16, 30)
+      if (group?.length) top += short ? 52 : Math.min(60, h * 0.096)
+    }
     const space = h - top - bottom
     this.pitch = small ? 0.845 : clamp(Math.asin(clamp((space / w) * 0.96, 0.35, 0.63)), 0.35, 0.59)
-    const { center, blocks, sites } = this.plan
+    let center = this.plan.center
+    if (group?.length) {
+      const xs = group.map((s) => s.x),
+        zs = group.map((s) => s.z)
+      center = { x: (Math.min(...xs) + Math.max(...xs)) / 2, z: (Math.min(...zs) + Math.max(...zs)) / 2 }
+      this.pitch = small ? 0.82 : short ? 0.56 : 0.68
+    }
     const points: [number, number, number][] = []
     const cy = Math.cos(this.yaw),
       sy = Math.sin(this.yaw),
@@ -201,23 +295,28 @@ export class CameraRig {
         f = u * sy + v * cy
       points.push([u * cy - v * sy, y * cp - f * sp, y * sp + f * cp])
     }
-    for (const b of blocks.values())
-      for (const i of [-1, 1])
-        for (const j of [-1, 1]) {
-          project(b.x + (HALF + 1.4) * i, -0.6, b.z + (HALF + 1.4) * j)
-        }
-    for (const s of sites.values())
+    if (!group?.length)
+      for (const b of blocks.values())
+        for (const i of [-1, 1])
+          for (const j of [-1, 1]) {
+            project(b.x + (HALF + 1.4) * i, -0.6, b.z + (HALF + 1.4) * j)
+          }
+    for (const s of group?.length ? group : sites.values()) {
       project(s.x, s.use.landmark ? silhouette(s) : s.height + (s.height > 14 ? 3.5 : 1.1), s.z)
+      if (group?.length)
+        for (const i of [-1, 1])
+          for (const j of [-1, 1]) project(s.x + i * (s.w / 2 + 2), 0, s.z + j * (s.d / 2 + 2))
+    }
     this.aim.set(center.x, 0, center.z)
     const focal = h / (2 * Math.tan(Math.PI / 18))
-    let lo = this.plan.span * 0.62,
+    let lo = group?.length ? 32 : this.plan.span * 0.62,
       hi = this.plan.span * 20 + 200
     let minY = 0,
       maxY = 0,
       minX = 0,
       maxX = 0
-    const maxWidth = w * (small ? 0.94 : 0.91)
-    const maxHeight = space - (small ? 105 : h < 520 ? 26 : 96)
+    const maxWidth = (w - right) * (panel?.paths ? 0.86 : small ? 0.94 : 0.91)
+    const maxHeight = space - (panel ? Math.min(50, space * 0.14) : small ? 105 : h < 520 ? 26 : 96)
     for (let k = 0; k < 19; k++) {
       const d = (lo + hi) / 2
       minY = minX = Infinity
@@ -232,9 +331,10 @@ export class CameraRig {
       if (maxX - minX > maxWidth || maxY - minY > Math.max(80, maxHeight)) lo = d
       else hi = d
     }
-    this.fitDistance = this.zoom = hi
+    if (!group?.length) this.fitDistance = hi
+    this.zoom = hi
     this.offset = (maxY + minY + (top - bottom) + (small ? -10 : 3)) / h
-    this.goalShift = (maxX + minX) / w
+    this.goalShift = (maxX + minX + right) / w
     if (immediate || this.reduced) {
       this.distance = this.zoom
       this.center.copy(this.aim)
@@ -242,9 +342,13 @@ export class CameraRig {
     }
   }
 
+  panelOverview(mode: PanelFrame['mode'] = 'study', paths?: string[]) {
+    this.reset(true, { mode, paths })
+  }
   zoomBy(factor: number) {
     if (this.walking) return
     this.autoFit = false
+    this.framing = undefined
     this.landmark = undefined
     this.zoom = clamp(this.zoom * factor, 5.8, this.fitDistance * 3)
     this.events.move(-1, -1)
@@ -252,6 +356,7 @@ export class CameraRig {
   focus(point: Point, height: number, range: number, panel = false) {
     if (this.walking) this.setWalk(false)
     this.autoFit = false
+    this.framing = undefined
     this.aim.set(point.x, height, point.z)
     this.zoom = clamp(range, 15, this.fitDistance)
     this.panelOpen = panel
@@ -292,6 +397,11 @@ export class CameraRig {
     }
   }
   releasePanel() {
+    if (this.framing && !this.walking) {
+      this.reset()
+      return
+    }
+    this.framing = undefined
     this.landmark = undefined
     this.panelOpen = false
     if (!this.autoFit) {
@@ -300,6 +410,7 @@ export class CameraRig {
     }
   }
   pan(dx: number, dy: number) {
+    this.framing = undefined
     this.landmark = undefined
     const scale = (2 * this.distance * Math.tan(Math.PI / 18)) / this.height
     this.autoFit = false
@@ -382,6 +493,7 @@ export class CameraRig {
     if (this.anchor && Math.hypot(x - this.anchor[0], y - this.anchor[1]) > 4) this.dragged = true
     this.fingers.set(e.pointerId, [x, y])
     if (!this.dragged) return
+    this.framing = undefined
     this.orientation = undefined
     this.landmark = undefined
     this.events.move(-1, -1)
@@ -427,7 +539,7 @@ export class CameraRig {
       e.ctrlKey ||
       e.metaKey ||
       e.altKey ||
-      (e.target as HTMLElement)?.closest('input,textarea,dialog,[role=dialog]')
+      (e.target as HTMLElement)?.closest('input,select,textarea,dialog,[role=dialog]')
     )
       return
     if (

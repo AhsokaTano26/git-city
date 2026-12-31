@@ -3,6 +3,7 @@ import { stat, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute } from 'node:path'
 import type { Commit, Snapshot } from '../shared/model.ts'
+import type { LogEntry } from '../shared/review.ts'
 import { inScope, language } from './languages.ts'
 import { generatedContent, generatedPath } from './generated.ts'
 import { manifestFor, manifestReader } from './manifests.ts'
@@ -17,6 +18,10 @@ export interface Change {
 }
 
 export type BlobReader = (ids: string[]) => Promise<Map<string, string>>
+export interface Contribution {
+  author: string
+  paths: string[]
+}
 export interface Project {
   name: string
   branches: Map<string, string>
@@ -24,9 +29,15 @@ export interface Project {
   shallow: boolean
   scope: string
   demo: boolean
+  sizes?: Map<string, number>
   history(head: string): Promise<Change[]>
   blobs: BlobReader
   manifests?: ReturnType<typeof manifestReader>
+  assertReachable?(id: string, head: string): Promise<void>
+  merged?(id: string): Promise<LogEntry[]>
+  commit?(id: string): Promise<LogEntry>
+  contributions?(changes: Change[]): Promise<Contribution[][]>
+  differences?(left: string, right: string): Promise<{ moves: Map<string, string>; modes: Set<string> }>
 }
 
 export class UserError extends Error {}
@@ -89,6 +100,7 @@ export async function readHistory(
   head: string,
   scope = '',
   known: Classification = new Map(),
+  sizes?: Map<string, number>,
 ): Promise<Change[]> {
   if (!oid.test(head)) throw new UserError('分支指向无效。')
   // Parent manifests can change a scoped city's entrance or imports without
@@ -98,7 +110,13 @@ export async function readHistory(
     paths.push(scope + '/')
     let prefix = ''
     for (const dir of scope.split('/')) {
-      paths.push(prefix + 'go.mod', prefix + 'package.json')
+      paths.push(
+        prefix + 'go.mod',
+        prefix + 'package.json',
+        prefix + 'tsconfig.json',
+        prefix + 'tsconfig.base.json',
+        prefix + 'jsconfig.json',
+      )
       prefix += dir + '/'
     }
   }
@@ -111,7 +129,7 @@ export async function readHistory(
     '--no-ext-diff',
     '--no-textconv',
     '--no-abbrev',
-    '--format=@%H%x00%ct%x00%an%x00%s',
+    '--format=@%H%x00%P%x00%ct%x00%an%x00%s',
     '--raw',
     '-z',
     head,
@@ -135,6 +153,7 @@ export async function readHistory(
     if (token[0] === '@') {
       const meta = {
         id: token.slice(1),
+        parents: next().split(' ').filter(Boolean),
         time: Number(next()),
         author: next(),
         message: next(),
@@ -151,7 +170,7 @@ export async function readHistory(
         const touched = scoped.get(change)!
         if (path.startsWith(scope + '/')) touched.direct = true
         else if (path.endsWith('go.mod')) touched.go = true
-        else if (path.endsWith('package.json')) touched.script = true
+        else if (/(?:package|tsconfig(?:\.base)?|jsconfig)\.json$/.test(path)) touched.script = true
       }
       if (!inScope(path, scope)) continue
       const [oldMode, newMode, , hash] = token.slice(1).split(' ')
@@ -167,7 +186,7 @@ export async function readHistory(
     } else if (token) throw new UserError('Git 日志格式异常，请检查 Git 版本。')
   }
   // Path rules must not taint a blob reused in a handwritten location.
-  for await (const { id, bytes } of sourceBlobs(dir, [...unchecked], 'headers', known)) {
+  for await (const { id, bytes } of sourceBlobs(dir, [...unchecked], 'headers', known, sizes)) {
     known.set(id, generatedContent(bytes.toString('utf8', 0, 8192)) ? 'generated' : 'visible')
   }
   const changes = visibleHistory(history.reverse(), known, unsupported)
@@ -230,7 +249,13 @@ function visibleHistory(history: Change[], kinds: Classification, unsupported: M
 
 // Git sends complete blobs. Keep historical reads in bounded batches and only
 // decode a small prefix for classification, even when a branch spans many GiB.
-async function* sourceBlobs(dir: string, ids: string[], mode: 'headers' | 'source', known?: Classification) {
+async function* sourceBlobs(
+  dir: string,
+  ids: string[],
+  mode: 'headers' | 'source',
+  known?: Classification,
+  measured?: Map<string, number>,
+) {
   if (!ids.length) return
   if (ids.some((id) => !oid.test(id))) throw new Error('Invalid object id')
   const sizes = (
@@ -249,6 +274,7 @@ async function* sourceBlobs(dir: string, ids: string[], mode: 'headers' | 'sourc
       known?.set(id, 'oversized')
       return
     }
+    measured?.set(id, Number(size))
     total += Number(size)
     if (!batches.length || batchBytes + Number(size) > 8 * MAX_BYTES || batches.at(-1)!.length >= 4096) {
       batches.push([])
@@ -278,6 +304,164 @@ export async function readBlobs(dir: string, ids: string[]) {
   const data = new Map<string, string>()
   for await (const { id, bytes } of sourceBlobs(dir, ids, 'source')) data.set(id, bytes.toString('utf8'))
   return data
+}
+
+/**
+ * Map every reachable, non-merge edit to the earliest visible mainline
+ * commit that contains it. Topological order visits all children before a
+ * parent, even for skewed author dates and branches merged more than once.
+ * Header classification is shared with readHistory, so ignored generated
+ * work and permission-only diffs never produce activity.
+ */
+async function contributions(
+  root: string,
+  changes: Change[],
+  known: Classification,
+  sizes: Map<string, number>,
+  scope: string,
+) {
+  const columns = changes.map(() => [] as Contribution[])
+  const integrated = new Map<string, number>()
+  const candidates = new Set<string>()
+  for (const [i, c] of changes.entries()) {
+    integrated.set(c.meta.id, i)
+    for (const [path, id] of c.updates) if (id) candidates.add(path)
+  }
+  const head = changes.at(-1)?.meta.id
+  if (!head || !oid.test(head)) throw new UserError('找不到分支历史。')
+  const raw = await git(root, [
+    'log',
+    '--topo-order',
+    // Keep the full ancestry for integration dates while limiting the raw
+    // file changes to the selected directory, even in a large monorepo.
+    ...(scope ? ['--full-history', '--sparse'] : []),
+    '--root',
+    '--diff-merges=off',
+    '--no-renames',
+    '--no-textconv',
+    '--no-ext-diff',
+    '--no-abbrev',
+    '--raw',
+    '-z',
+    '--format=@%H%x00%P%x00%an',
+    head,
+    '--',
+    ...(scope ? [':(literal)' + scope + '/'] : []),
+  ])
+  const pending = new Map<string, { path: string; entry: Contribution }[]>()
+  let cursor = 0,
+    entry: Contribution | undefined
+  const field = () => {
+    const end = raw.indexOf(0, cursor)
+    if (end === -1) throw new UserError('贡献记录格式异常。')
+    const text = raw.toString('utf8', cursor, end)
+    cursor = end + 1
+    return text
+  }
+  while (cursor < raw.length) {
+    const token = field().trimStart()
+    if (token[0] === '@') {
+      const id = token.slice(1)
+      const parents = field().split(' ').filter(Boolean),
+        author = field()
+      const i = integrated.get(id)
+      if (i === undefined) throw new UserError('分支归属信息不完整。')
+      integrated.delete(id)
+      for (const parent of parents) integrated.set(parent, Math.min(i, integrated.get(parent) ?? Infinity))
+      entry = parents.length < 2 ? { author, paths: [] } : undefined
+      if (entry) columns[i].push(entry)
+    } else if (token[0] === ':') {
+      const path = field()
+      if (!entry || !candidates.has(path)) continue
+      const [, mode, before, id] = token.slice(1).split(' ')
+      if (!regular(mode) || id === before) continue
+      if (known.has(id)) {
+        if (known.get(id) === 'visible') entry.paths.push(path)
+      } else {
+        if (!pending.has(id)) pending.set(id, [])
+        pending.get(id)!.push({ path, entry })
+      }
+    }
+  }
+  for await (const { id, bytes } of sourceBlobs(root, [...pending.keys()], 'headers', known, sizes)) {
+    const visible = !generatedContent(bytes.toString('utf8', 0, 8192))
+    known.set(id, visible ? 'visible' : 'generated')
+    if (visible) for (const { path, entry } of pending.get(id)!) entry.paths.push(path)
+  }
+  return columns.map((rows) => rows.filter((c) => c.paths.length))
+}
+
+/** Use only full object IDs. Secondary history is read on demand and never checked out. */
+function comparisons(root: string, scope: string) {
+  async function log(id: string, range: string[]) {
+    if (!oid.test(id)) throw new UserError('找不到该提交。')
+    const raw = await git(root, [
+      'log',
+      '--topo-order',
+      '--reverse',
+      '-z',
+      '--format=%H%x00%ct%x00%an%x00%s%x00%P',
+      ...range,
+      '--',
+    ])
+    const tokens = raw.toString('utf8').split('\0')
+    const entries: LogEntry[] = []
+    for (let i = 0; i + 4 < tokens.length; i += 5) {
+      entries.push({
+        id: tokens[i],
+        time: Number(tokens[i + 1]),
+        author: tokens[i + 2],
+        message: tokens[i + 3],
+        parents: tokens[i + 4].split(' ').filter(Boolean),
+      })
+    }
+    return entries
+  }
+  return {
+    async assertReachable(id: string, head: string) {
+      if (!oid.test(id) || !oid.test(head)) throw new UserError('请使用完整的提交编号。')
+      await git(root, ['merge-base', '--is-ancestor', id, head]).catch(() => {
+        throw new UserError('该提交不在所选分支中。')
+      })
+    },
+    async commit(id: string) {
+      return (await log(id, ['-1', id]))[0]
+    },
+    async merged(id: string) {
+      return (await log(id, [id, '^' + id + '^1'])).filter((entry) => entry.id !== id)
+    },
+    async differences(left: string, right: string) {
+      if (!oid.test(left) || !oid.test(right)) throw new UserError('请选取两个有效提交。')
+      const raw = await git(root, [
+        'diff-tree',
+        '--no-commit-id',
+        '-r',
+        '-z',
+        '--raw',
+        '--find-renames=60%',
+        '-l1500',
+        '--no-abbrev',
+        '--no-ext-diff',
+        '--no-textconv',
+        left,
+        right,
+        '--',
+        ...(scope ? [':(literal)' + scope + '/'] : []),
+      ])
+      const fields = raw.toString('utf8').split('\0')
+      const moves = new Map<string, string>(),
+        modes = new Set<string>()
+      for (let i = 0; i < fields.length - 1; ) {
+        const [a, b, , , kind] = fields[i++].slice(1).split(' ')
+        const first = fields[i++]
+        const last = kind?.startsWith('R') ? fields[i++] : first
+        if (!regular(a) || !regular(b)) continue
+        if (last !== first) moves.set(last, first)
+        if (a !== b) modes.add(last)
+      }
+      return { moves, modes }
+    },
+  }
 }
 
 export async function localProject(path: string, folder = ''): Promise<Project> {
@@ -323,6 +507,7 @@ export async function localProject(path: string, folder = ''): Promise<Project> 
   if (!branches.size) throw new UserError('这个仓库还没有提交，请在首次提交后再打开。')
   const shallow = (await git(root, ['rev-parse', '--is-shallow-repository'])).toString().trim() === 'true'
   const generated: Classification = new Map()
+  const sizes = new Map<string, number>()
   return {
     name: basename(root).replace(/\.git$/, ''),
     current: current || [...branches.keys()][0],
@@ -330,7 +515,10 @@ export async function localProject(path: string, folder = ''): Promise<Project> 
     shallow,
     scope,
     demo: false,
-    history: (head) => readHistory(root, head, scope, generated),
+    sizes,
+    ...comparisons(root, scope),
+    contributions: (changes) => contributions(root, changes, generated, sizes, scope),
+    history: (head) => readHistory(root, head, scope, generated, sizes),
     manifests: manifestReader(root, git, readBlobs),
     blobs: (ids) => readBlobs(root, ids),
   }

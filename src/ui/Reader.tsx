@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { Reading } from '../session.ts'
 import {
   ArrowDown,
   ArrowDownLeft,
@@ -8,6 +9,7 @@ import {
   Check,
   Copy,
   FileCode2,
+  FileDiff,
   GitBranch,
   LockKeyhole,
   Menu,
@@ -24,6 +26,8 @@ import type { View } from '../client.ts'
 import { IconButton, PlaceSymbol } from './Primitives.tsx'
 import { directory } from '../city/roles.ts'
 import { FileHistory } from './FileHistory.tsx'
+import { CodeDiff } from './CodeDiff.tsx'
+import { previousPair } from './Review.tsx'
 import { WindowView } from './Window.tsx'
 import { elevation } from '../city/buildings.ts'
 import { floorAt } from '../city/floors.ts'
@@ -132,11 +136,13 @@ const Lines = memo(function Lines({
   )
 })
 
-type Address = { path: string; symbol?: string }
+type Address = Reading & { symbol?: string }
 export default function Reader({
   engine,
   view,
   initial,
+  initialLine,
+  report,
   close,
   travel,
   pending,
@@ -145,6 +151,8 @@ export default function Reader({
   view: View
   engine: Engine | null
   initial: string
+  initialLine?: number
+  report: (position: Reading) => void
   close: () => void
   travel: (index: number, path: string) => void
   pending: boolean
@@ -152,22 +160,35 @@ export default function Reader({
 }) {
   const { frame, revision } = view
   const commit = revision.commits[frame.index]
-  const [history, setHistory] = useState<Address[]>([{ path: initial }])
-  const { path, symbol } = history[history.length - 1]
-  const file = frame.files.find((f) => f.path === path)!
+  const [diffIndex, compare] = useState<number>()
+  const [history, setHistory] = useState<Address[]>([{ path: initial, line: initialLine }])
+  const { path, symbol, line: targetLine } = history[history.length - 1]
   const [content, setContent] = useState<DocumentContent>()
+  const file = frame.files.find((f) => f.path === path) ??
+    content?.file ?? { path, hash: '', lines: 0, language: '文本' }
   const [fail, setFail] = useState('')
   const [tab, setTab] = useState('大纲')
   const [sidebar, setSidebar] = useState(false)
   const [line, setLine] = useState(0)
   const [floor, setFloor] = useState(1)
   const guide = directory(frame.files, frame.theme)
-  const address = guide.byPath.get(file.path)!
+  const address = guide.byPath.get(file.path) ?? { name: '', landmark: undefined }
   const site = engine?.plan?.sites.get(file.path)
   const floors = site
     ? Math.max(1, Math.min(file.lines, elevation({ ...site, height: groundHeight(file.lines) }).floors))
     : 1
-  const onRead = useCallback((n: number) => setFloor(floorAt(n, file.lines, floors)), [file.lines, floors])
+  const reading = useRef(1)
+  const onRead = useCallback(
+    (n: number) => {
+      reading.current = n
+      report({ path, line: n })
+      setFloor(floorAt(n, file.lines, floors))
+    },
+    [file.lines, floors, path, report],
+  )
+  function follow(next: Address) {
+    setHistory((prev) => [...prev.slice(0, -1), { path, line: reading.current }, next])
+  }
   const [serial, bump] = useState(0)
   const [finding, setFinding] = useState(false)
   const [query, setQuery] = useState('')
@@ -212,14 +233,15 @@ export default function Reader({
       .then((data) => {
         if (control.signal.aborted) return
         setContent(data)
-        const target = symbol && data.outline.find((o) => o.name === symbol)
-        if (target) jump(target.line)
+        const candidates = symbol ? data.outline.filter((o) => o.name === symbol) : []
+        const dest = targetLine ?? (candidates.length === 1 ? candidates[0].line : undefined)
+        if (dest) jump(Math.min(dest, Math.max(1, data.file?.lines ?? dest)))
       })
       .catch((e) => {
         if (!control.signal.aborted) setFail(e.message)
       })
     return () => control.abort()
-  }, [frame.index, revision.session, path, symbol])
+  }, [frame.index, revision.session, path, symbol, targetLine])
   useLayoutEffect(() => setTab('大纲'), [path])
   useEffect(() => {
     if (!copy) return
@@ -250,232 +272,307 @@ export default function Reader({
   }
   const status = pending ? '正在切换提交…' : message || copy
   return (
-    <dialog
-      ref={dialog}
-      className="interior"
-      aria-label="源码阅读器"
-      onCancel={(e) => {
-        e.preventDefault()
-        if (finding) setFinding(false)
-        else if (sidebar) setSidebar(false)
-        else close()
-      }}
-      onKeyDown={(e) => {
-        e.stopPropagation()
-        if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
+    <>
+      <dialog
+        ref={dialog}
+        className="interior"
+        aria-label="源码阅读器"
+        onCancel={(e) => {
           e.preventDefault()
-          setFinding(true)
-        }
-      }}
-    >
-      <section className="reader">
-        <header>
-          <IconButton label="切换大纲" className="reader-menu" onClick={() => setSidebar(!sidebar)}>
-            <Menu size={21} />
-          </IconButton>
-          {history.length > 1 ? (
-            <IconButton
-              label="返回上一文件"
-              disabled={pending}
-              onClick={() => setHistory(history.slice(0, -1))}
-            >
-              <ArrowLeft size={21} />
+          if (finding) setFinding(false)
+          else if (sidebar) setSidebar(false)
+          else close()
+        }}
+        onKeyDown={(e) => {
+          e.stopPropagation()
+          if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
+            e.preventDefault()
+            setFinding(true)
+          }
+        }}
+      >
+        <section className="reader">
+          <header>
+            <IconButton label="切换大纲" className="reader-menu" onClick={() => setSidebar(!sidebar)}>
+              <Menu size={21} />
             </IconButton>
-          ) : address.landmark ? (
-            <span className="reader-logo">
-              <PlaceSymbol kind={address.landmark} />
+            {history.length > 1 ? (
+              <IconButton
+                label="返回上一文件"
+                disabled={pending}
+                onClick={() => setHistory(history.slice(0, -1))}
+              >
+                <ArrowLeft size={21} />
+              </IconButton>
+            ) : address.landmark ? (
+              <span className="reader-logo">
+                <PlaceSymbol kind={address.landmark} />
+              </span>
+            ) : (
+              <FileCode2 className="reader-logo" size={34} />
+            )}
+            <h1 title={path}>{base(path)}</h1>
+            <span className="crumb">
+              {address.landmark && address.name + ' · '}
+              {folder(path).replaceAll('/', ' / ')}
             </span>
-          ) : (
-            <FileCode2 className="reader-logo" size={34} />
-          )}
-          <h1 title={path}>{base(path)}</h1>
-          <span className="crumb">
-            {address.landmark && address.name + ' · '}
-            {folder(path).replaceAll('/', ' / ')}
-          </span>
-          <span className="read-revision">
-            <GitBranch size={18} />
-            {commit.id.slice(0, 7)}
-          </span>
-          <div className="reader-tools">
-            <IconButton label="在文件中查找" onClick={() => setFinding(!finding)}>
-              <Search size={20} />
-            </IconButton>
-            <IconButton label="复制源码" onClick={copyFile} disabled={!content}>
-              {copy === '已复制' ? <Check size={20} /> : <Copy size={19} />}
-            </IconButton>
-            <i />
-            <IconButton label="离开建筑" onClick={close}>
-              <X size={23} />
-            </IconButton>
-          </div>
-          {status && (
-            <div className="copy-note" role="status">
-              {status}
-            </div>
-          )}
-        </header>
-        <div className="reader-body">
-          <aside className={sidebar ? 'expanded' : ''}>
-            <WindowView
-              key={file.path}
-              engine={engine}
-              file={file}
-              floor={Math.min(floor, floors)}
-              floors={floors}
-              jump={jump}
-            />
-            <nav className="tabs">
-              {['大纲', '调用', '依赖', '历史'].map((item) => (
-                <button
-                  key={item}
-                  disabled={pending}
-                  aria-pressed={tab === item}
-                  className={tab === item ? 'active' : ''}
-                  onClick={() => setTab(item)}
-                >
-                  {item}
-                </button>
-              ))}
-            </nav>
-            <div className="scroll options">
-              {tab === '历史' ? (
-                <FileHistory
-                  key={path}
-                  path={path}
-                  view={view}
-                  pending={pending}
-                  visit={(index) => {
-                    if (index < 0) return
-                    setHistory([{ path }])
-                    setSidebar(false)
-                    travel(index, path)
-                  }}
-                />
-              ) : tab === '大纲' ? (
-                <>
-                  {content?.outline.map((o, i) => (
-                    <button key={i} className={line === o.line ? 'current' : ''} onClick={() => jump(o.line)}>
-                      <i className="kind">{o.kind === 'function' ? 'ƒ' : o.kind === 'class' ? 'C' : 'T'}</i>
-                      <span title={o.name}>{o.name}</span>
-                      <small>{o.line}</small>
-                    </button>
-                  ))}
-                  {content && !content.outline.length && <p>此文件未识别到可跳转的符号。</p>}
-                </>
-              ) : (
-                <>
-                  {connect.map((link) => {
-                    const out = link.from === path
-                    const target = out ? link.to : link.from
-                    const other = guide.byPath.get(target)
-                    return (
-                      <button
-                        key={target + (out ? '1' : '0')}
-                        title={link.module ? link.module + ' · ' + target : target}
-                        onClick={() =>
-                          setHistory([
-                            ...history,
-                            { path: target, symbol: out && tab === '调用' ? link.names[0] : undefined },
-                          ])
-                        }
-                      >
-                        {out ? (
-                          <ArrowUpRight size={17} className="outgoing" />
-                        ) : (
-                          <ArrowDownLeft size={17} className="incoming" />
-                        )}
-                        <span>
-                          <b>
-                            {other?.landmark ? other.name + ' · ' : ''}
-                            {base(target)}
-                          </b>
-                          <small>
-                            {link.inferred ? '推测 · ' : ''}
-                            {link.module ? '包 · ' + link.module : folder(target)}
-                            {!link.module && link.names.length ? ' · ' + link.names.join(', ') : ''}
-                          </small>
-                        </span>
-                      </button>
-                    )
-                  })}
-                  {!connect.length && <p>未识别到跨文件{tab}。</p>}
-                  {tab === '调用' && !!content?.occurrences.length && (
-                    <>
-                      <h4>调用位置</h4>
-                      {content.occurrences.map((ref, i) => (
-                        <button
-                          key={i}
-                          onClick={() => jump(ref.line)}
-                          className={line === ref.line ? 'current' : ''}
-                        >
-                          <i className="kind">ƒ</i>
-                          <span>{ref.name}</span>
-                          <small>{ref.line}</small>
-                        </button>
-                      ))}
-                    </>
-                  )}
-                </>
+            <span className="read-revision">
+              <GitBranch size={18} />
+              {commit.id.slice(0, 7)}
+            </span>
+            <div className="reader-tools">
+              {frame.index > 0 && (
+                <IconButton label="与上一提交比较" disabled={pending} onClick={() => compare(frame.index)}>
+                  <FileDiff size={19} />
+                </IconButton>
               )}
+              <IconButton label="在文件中查找" onClick={() => setFinding(!finding)}>
+                <Search size={20} />
+              </IconButton>
+              <IconButton label="复制源码" onClick={copyFile} disabled={!content}>
+                {copy === '已复制' ? <Check size={20} /> : <Copy size={19} />}
+              </IconButton>
+              <i />
+              <IconButton label="离开建筑" onClick={close}>
+                <X size={23} />
+              </IconButton>
             </div>
-          </aside>
-          <main>
-            {finding && (
-              <div className="findbar">
-                <input
-                  autoFocus
-                  aria-label="查找代码"
-                  placeholder="查找代码"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') step(e.shiftKey ? -1 : 1)
-                  }}
-                />
-                <span>
-                  {hits.length ? match + 1 : 0} / {hits.length}
-                </span>
-                <IconButton label="上一处" onClick={() => step(-1)}>
-                  <ArrowUp size={16} />
-                </IconButton>
-                <IconButton label="下一处" onClick={() => step(1)}>
-                  <ArrowDown size={16} />
-                </IconButton>
-                <IconButton label="关闭查找" onClick={() => setFinding(false)}>
-                  <X size={16} />
-                </IconButton>
+            {status && (
+              <div className="copy-note" role="status">
+                {status}
               </div>
             )}
-            {content ? (
-              <Lines
-                key={path}
-                file={file}
-                content={content.content}
-                line={line}
-                query={finding ? query : ''}
-                onRead={onRead}
-                position={serial}
-              />
-            ) : (
-              <p>{fail || '正在读取提交中的源码…'}</p>
-            )}
-          </main>
-        </div>
-        <footer>
-          <span>
-            <b>{base(path).split('.').at(-1)?.toUpperCase()}</b>
-            {file.language}
-          </span>
-          <span>{file.lines.toLocaleString()} 行</span>
-          <span>{revision.branch}</span>
-          <span>{date(commit.time, true)} UTC</span>
-          <span>
-            <LockKeyhole size={15} />
-            只读
-          </span>
-        </footer>
-      </section>
-    </dialog>
+          </header>
+          <div className="reader-body">
+            <aside className={sidebar ? 'expanded' : ''}>
+              {frame.overflow ? (
+                <div className="plain-address">文件模式 · 当前版本未生成三维地图</div>
+              ) : (
+                <WindowView
+                  key={file.path}
+                  engine={engine}
+                  file={file}
+                  floor={Math.min(floor, floors)}
+                  floors={floors}
+                  jump={jump}
+                />
+              )}
+              <nav className="tabs">
+                {['大纲', '调用', '依赖', '历史'].map((item) => (
+                  <button
+                    key={item}
+                    disabled={pending}
+                    aria-pressed={tab === item}
+                    className={tab === item ? 'active' : ''}
+                    onClick={() => setTab(item)}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </nav>
+              <div className="scroll options">
+                {tab === '历史' ? (
+                  <FileHistory
+                    key={path}
+                    path={path}
+                    view={view}
+                    pending={pending}
+                    compare={compare}
+                    visit={(index) => {
+                      if (index < 0) return
+                      setHistory([{ path }])
+                      setSidebar(false)
+                      travel(index, path)
+                    }}
+                  />
+                ) : tab === '大纲' ? (
+                  <>
+                    {content?.outline.map((o, i) => (
+                      <button
+                        key={i}
+                        className={line === o.line ? 'current' : ''}
+                        onClick={() => jump(o.line)}
+                      >
+                        <i className="kind">{o.kind === 'function' ? 'ƒ' : o.kind === 'class' ? 'C' : 'T'}</i>
+                        <span title={o.name}>
+                          {o.receiver ? o.receiver + '.' : ''}
+                          {o.name}
+                        </span>
+                        <small>{o.line}</small>
+                      </button>
+                    ))}
+                    {content && !content.outline.length && <p>此文件未识别到可跳转的符号。</p>}
+                  </>
+                ) : (
+                  <>
+                    {connect.map((link) => {
+                      const out = link.from === path
+                      const target = out ? link.to : link.from
+                      const other = guide.byPath.get(target)
+                      const decls = tab === '调用' ? link.declarations : undefined
+                      const destination = (d: NonNullable<typeof decls>[number]) =>
+                        out ? d.line : d.callLine
+                      return (
+                        <Fragment key={target + (out ? '1' : '0')}>
+                          <button
+                            title={link.module ? link.module + ' · ' + target : target}
+                            onClick={() =>
+                              follow({
+                                path: target,
+                                line: decls?.[0] ? destination(decls[0]) : undefined,
+                                symbol: out && tab === '调用' ? link.names[0] : undefined,
+                              })
+                            }
+                          >
+                            {out ? (
+                              <ArrowUpRight size={17} className="outgoing" />
+                            ) : (
+                              <ArrowDownLeft size={17} className="incoming" />
+                            )}
+                            <span>
+                              <b>
+                                {other?.landmark ? other.name + ' · ' : ''}
+                                {base(target)}
+                              </b>
+                              <small>
+                                {link.inferred ? '推测 · ' : ''}
+                                {link.module ? '包 · ' + link.module : folder(target)}
+                                {!link.module && link.names.length ? ' · ' + link.names.join(', ') : ''}
+                              </small>
+                            </span>
+                          </button>
+                          {decls && decls.length > 1 && (
+                            <div className="declarations">
+                              {decls.map((d) => (
+                                <button
+                                  key={d.name + d.line}
+                                  onClick={() => follow({ path: target, line: destination(d) })}
+                                >
+                                  <i className="kind">ƒ</i>
+                                  <span>
+                                    {d.receiver ? d.receiver + '.' : ''}
+                                    {d.name}
+                                  </span>
+                                  {destination(d) && <small>L{destination(d)}</small>}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </Fragment>
+                      )
+                    })}
+                    {!connect.length && <p>未识别到跨文件{tab}。</p>}
+                    {tab === '调用' && !!content?.occurrences.length && (
+                      <>
+                        <h4>调用位置</h4>
+                        {content.occurrences.map((ref, i) => (
+                          <div className="call-site" key={i}>
+                            <button
+                              onClick={() => jump(ref.line)}
+                              className={line === ref.line ? 'current' : ''}
+                            >
+                              <i className="kind">ƒ</i>
+                              <span>
+                                {ref.receiver ? ref.receiver + '.' : ''}
+                                {ref.name}
+                              </span>
+                              <small>{ref.line}</small>
+                            </button>
+                            <IconButton
+                              label={
+                                '跳至 ' + ref.target + (ref.targetLine ? ' 第 ' + ref.targetLine + ' 行' : '')
+                              }
+                              onClick={() =>
+                                follow({ path: ref.target, line: ref.targetLine, symbol: ref.name })
+                              }
+                            >
+                              <ArrowUpRight size={16} />
+                            </IconButton>
+                          </div>
+                        ))}
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            </aside>
+            <main>
+              {finding && (
+                <div className="findbar">
+                  <input
+                    autoFocus
+                    aria-label="查找代码"
+                    placeholder="查找代码"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') step(e.shiftKey ? -1 : 1)
+                    }}
+                  />
+                  <span>
+                    {hits.length ? match + 1 : 0} / {hits.length}
+                  </span>
+                  <IconButton label="上一处" onClick={() => step(-1)}>
+                    <ArrowUp size={16} />
+                  </IconButton>
+                  <IconButton label="下一处" onClick={() => step(1)}>
+                    <ArrowDown size={16} />
+                  </IconButton>
+                  <IconButton label="关闭查找" onClick={() => setFinding(false)}>
+                    <X size={16} />
+                  </IconButton>
+                </div>
+              )}
+              {content ? (
+                <Lines
+                  key={path}
+                  file={file}
+                  content={content.content}
+                  line={line}
+                  query={finding ? query : ''}
+                  onRead={onRead}
+                  position={serial}
+                />
+              ) : (
+                <p>{fail || '正在读取提交中的源码…'}</p>
+              )}
+            </main>
+          </div>
+          <footer>
+            <span>
+              <b>{base(path).split('.').at(-1)?.toUpperCase()}</b>
+              {file.language}
+            </span>
+            <span>{file.lines.toLocaleString()} 行</span>
+            <span>{revision.branch}</span>
+            <span>{date(commit.time, true)} UTC</span>
+            <span>
+              <LockKeyhole size={15} />
+              只读
+            </span>
+          </footer>
+        </section>
+      </dialog>
+      {diffIndex !== undefined && (
+        <CodeDiff
+          session={revision.session}
+          request={previousPair(view, diffIndex)}
+          change={{ path }}
+          read={(version, target) => {
+            const index = revision.commits.findIndex((c) => c.id === version.id)
+            if (index < 0) return
+            compare(undefined)
+            setTab('大纲')
+            if (index === frame.index) jump(target.line ?? 1)
+            else {
+              setHistory([target])
+              setSidebar(false)
+              travel(index, target.path)
+            }
+          }}
+          close={() => compare(undefined)}
+        />
+      )}
+    </>
   )
 }

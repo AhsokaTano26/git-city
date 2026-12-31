@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { OpenOptions, Revision, Snapshot } from '../shared/model.ts'
 import { boundedSet } from '../shared/cache.ts'
+import { resume } from './session.ts'
 
 export interface View {
+  initialPath?: string
   revision: Revision
   frame: Snapshot
 }
@@ -21,13 +23,15 @@ export async function post<T>(endpoint: string, body: object, signal?: AbortSign
 }
 
 export function useRepository() {
+  const [saved] = useState(resume)
+  const restore = useRef(saved)
   const [view, setView] = useState<View | null>(null)
   const [goal, setGoal] = useState(0)
   const [error, setError] = useState('')
   const [opening, setOpening] = useState(false)
   const [playing, setPlaying] = useState(false)
-  const [speed, setSpeed] = useState(1)
-  const [skip, setSkip] = useState(true)
+  const [speed, setSpeed] = useState(saved?.speed ?? 1)
+  const [skip, setSkip] = useState(saved?.skip ?? true)
   const openId = useRef(0)
   const frames = useRef(new Map<number, Snapshot>())
   const [loadingFrame, setLoadingFrame] = useState(false)
@@ -48,6 +52,10 @@ export function useRepository() {
       if (openId.current !== id) return false
       frames.current = new Map([[response.frame.index, response.frame]])
       newest.current = response.frame.index
+      if (options.commit && response.revision.commits[response.frame.index].id !== options.commit) {
+        restore.current = undefined
+        setError('原提交已不在时间轴上，已打开此分支的最新版本。')
+      }
       setView(response)
       setGoal(response.frame.index)
       return true
@@ -59,8 +67,29 @@ export function useRepository() {
     }
   }, [])
   useEffect(() => {
-    void open()
-  }, [open])
+    if (!saved) {
+      void open()
+      return
+    }
+    let active = true
+    void open(saved.request).then(async (ok) => {
+      if (!active || ok) return
+      restore.current = undefined
+      if (
+        await open({
+          path: saved.request.path,
+          demo: saved.request.demo,
+          scope: saved.request.scope,
+          theme: saved.request.theme,
+        })
+      ) {
+        setError('上次浏览的分支已不可用，已打开默认分支。')
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [open, saved])
 
   useEffect(() => {
     newest.current = goal
@@ -113,6 +142,7 @@ export function useRepository() {
   const seek = useCallback(
     (index: number) => {
       if (!revision) return
+      setError('')
       setPlaying(false)
       setGoal(Math.max(0, Math.min(index, revision.commits.length - 1)))
     },
@@ -149,6 +179,7 @@ export function useRepository() {
   }, [goal, displayed, playing, revision, speed, skip])
 
   return {
+    restore,
     view,
     goal,
     open,

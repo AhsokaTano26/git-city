@@ -134,6 +134,14 @@
 .reader-body .options small {
   font: 400 0.88em var(--mono);
 }
+.declarations {
+  margin-left: 12px;
+  border-left: 1px solid var(--edge);
+}
+.plain-address {
+  padding: 14px;
+  color: var(--gray);
+}
 .reader-body .options h4 {
   margin: 20px 12px 8px;
   color: var(--gray);
@@ -142,6 +150,21 @@
 .kind {
   width: 15px;
   font: italic 600 1.17em var(--mono);
+}
+.reader-body :is(.file-event, .call-site) {
+  display: flex;
+  align-items: center;
+}
+.reader-body :is(.file-event, .call-site) > button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.reader-body .options :is(.file-event, .call-site) button.icon {
+  width: 32px;
+  height: 32px;
+  justify-content: center;
+  color: var(--mint);
+  padding: 0;
 }
 .file-log-info {
   display: grid;

@@ -151,6 +151,8 @@ test('desktop city, source navigation and history', desktop, async (t) => {
   await page.locator('.walk-hint button').waitFor()
   const target = (await page.locator('.walk-hint button').innerText()).split('进入 ').at(-1)!
   assert.ok(target.includes('core.controller.js'), 'a walk starts at a connected library implementation')
+  await page.reload()
+  await wait('.walk-hint button', target)
   await page.keyboard.down('w')
   try {
     await wait('.reader h1', target)
@@ -426,6 +428,12 @@ test('touch controls, small screens and large-map zoom', touch, async (t) => {
     ).join(''),
   })
   git('commit', '-qm', 'portrait scale')
+  execFileSync('git', ['-C', dir, 'update-index', '--index-info'], {
+    input: '100644 ' + blob + '\tlarge/overflow.ts\n',
+  })
+  git('commit', '-qm', 'more than four thousand')
+  git('update-index', '--remove', 'large/overflow.ts')
+  git('commit', '-qm', 'back within limit')
   await tap('打开仓库')
   await mobile.locator('#git-path').fill(dir)
   await mobile.locator('#git-scope').fill('large')
@@ -445,6 +453,43 @@ test('touch controls, small screens and large-map zoom', touch, async (t) => {
   await tap('重置视角')
   await hall.tap()
   await mobile.locator('.inspector h2').filter({ hasText: 'main.ts' }).waitFor()
+  await tap('关闭详情')
+  stage('Reading an oversize historical tree without losing playback')
+  await tap('上一次提交')
+  await mobile.locator('.overflow-card').filter({ hasText: '4,001' }).waitFor()
+  await tap('浏览文件')
+  await mobile.locator('.catalog input').fill('overflow.ts')
+  await mobile.locator('.catalog button[title="large/overflow.ts"]').tap()
+  await mobile.locator('.reader h1').filter({ hasText: 'overflow.ts' }).waitFor()
+  await mobile.locator('.source-line').first().waitFor()
+  await tap('离开建筑')
+  await tap('浏览文件')
+  await mobile.locator('.catalog input').fill('main.ts')
+  await mobile.locator('.catalog button[title="large/main.ts"]').tap()
+  await mobile.locator('.source-line').first().waitFor()
+  await tap('切换大纲')
+  await tap('历史')
+  await mobile.locator('.file-event button').filter({ hasText: 'portrait scale' }).tap()
+  await mobile.locator('.needle.pending').waitFor({ state: 'hidden' })
+  await mobile.locator('.lookout canvas').waitFor({ state: 'attached' })
+  await tap('切换大纲')
+  await mobile.waitForFunction(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>('.lookout canvas')
+    if (!canvas) return false
+    const thumb = document.createElement('canvas')
+    thumb.width = 32
+    thumb.height = 18
+    const ctx = thumb.getContext('2d')!
+    ctx.drawImage(canvas, 0, 0, 32, 18)
+    return new Set(ctx.getImageData(0, 0, 32, 18).data).size > 14
+  })
+  await tap('离开建筑')
+  await tap('下一次提交')
+  await mobile.locator('.overflow-card').filter({ hasText: '4,001' }).waitFor()
+  await tap('播放历史')
+  await hall.waitFor()
+  await mobile.locator('.overflow-card').waitFor({ state: 'hidden' })
+  assert.match(await mobile.locator('.totals').innerText(), /4,000/)
   await checkPage(mobile)
   stage('Touch workflows complete')
 })
@@ -493,3 +538,201 @@ test('live desktop motion, animated entry and automatic playback', { timeout: 12
   await checkPage(page)
   stage('Animated workflows complete')
 })
+
+test(
+  'cross-branch review, merger history, interface route, restored reader and health layers',
+  desktop,
+  async (t) => {
+    const { dir, git, write } = repository(t)
+    write('go.mod', 'module example.test/project\n')
+    write(
+      'cmd/app/main.go',
+      'package main\nimport "example.test/project/app/gateway"\nfunc main(){ start(gateway.Run) }\n',
+    )
+    write('app/gateway/server.go', 'package gateway\nfunc Run(){}\n')
+    write('app/user/handlers.go', 'package user\ntype UserImpl struct{}\nfunc (s *UserImpl) Login(){}\n')
+    write(
+      'idl/api/user_api.thrift',
+      'namespace go user_api\nservice UserAPI {\n UserResponse Login(1:UserRequest req)\n}',
+    )
+    write(
+      'idl/rpc/user.thrift',
+      'namespace go user\nservice UserService {\n UserResponse Login(1:UserRequest req)\n}',
+    )
+    git('add', '-A')
+    git('commit', '-qm', 'Initial services')
+    git('switch', '-q', '-c', 'gateway')
+    write(
+      'app/gateway/hertz_handler/user/user_api.go',
+      'package user\nfunc Login(){\n userClient.Login()\n}\n',
+    )
+    write(
+      'app/user/handlers.go',
+      'package user\ntype UserImpl struct{}\nfunc (s *UserImpl) Login(){\n println("welcome")\n}\n',
+    )
+    write('kitex_gen/user/user.go', 'package user\n')
+    git('add', '-A')
+    git('commit', '--author=Service Author <service@example.invalid>', '-qm', 'Wire login')
+    git('switch', '-q', 'main')
+    git('merge', '--no-ff', '-qm', 'Merge gateway', 'gateway')
+    const { browser, url, stage, monitor, checkPage } = await start(t)
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 800 },
+      reducedMotion: 'reduce',
+      locale: 'zh-CN',
+    })
+    monitor(page)
+    const btn = (name: string) => page.getByRole('button', { name, exact: true })
+    const wait = (selector: string, text: string) =>
+      page.locator(selector).filter({ hasText: text }).first().waitFor()
+    await page.goto(url)
+    await wait('.totals', '89 建筑')
+    await btn('打开仓库').click()
+    await page.locator('#git-path').fill(dir)
+    await btn('生成城市').click()
+    await wait('.totals', '6 建筑')
+    stage('Entering a merged commit, returning to the original timeline and comparing exact Git trees')
+    await btn('查看合并记录').click()
+    await wait('.merge-dialog', '1 个提交')
+    await page.locator('.merge-line button').first().click()
+    await wait('.subject', 'Wire login')
+    await page.reload()
+    await wait('.subject', 'Wire login')
+    await page.locator('.anchor-back').click()
+    await wait('.subject', 'Merge gateway')
+    await btn('版本对比').click()
+    await wait('.review-list header', '2')
+    await btn('A 版').click()
+    await btn('变化').click()
+    await page.getByLabel('筛选变更').fill('handlers.go')
+    await page.locator('.delta-row button').first().click()
+    await wait('.diff-line.add', 'welcome')
+    await page.reload()
+    await wait('.diff-line.add', 'welcome')
+    await btn('打开 A 版第 3 行').click()
+    await wait('.source-line.marked[data-line="3"]', 'Login(){}')
+    await page.reload()
+    await wait('.source-line.marked[data-line="3"]', 'Login(){}')
+    await btn('离开建筑').click()
+    await wait('.diff-line.add', 'welcome')
+    await btn('打开 B 版第 4 行').click()
+    await wait('.source-line.marked[data-line="4"]', 'welcome')
+    await btn('离开建筑').click()
+    await wait('.diff-line.add', 'welcome')
+    await page.keyboard.press('Escape')
+    assert.equal(await page.getByLabel('筛选变更').inputValue(), 'handlers.go')
+    await btn('选择版本 A').click()
+    await page.getByLabel('对比分支').selectOption('gateway')
+    await page.locator('.revision-picker .options button').filter({ hasText: 'Wire login' }).click()
+    await wait('.review-list', '两版的可见源码文件相同')
+    await btn('选择版本 B').click()
+    await page.locator('.revision-picker .options button').filter({ hasText: 'Initial services' }).click()
+    await page.locator('.delta-row').filter({ hasText: 'handlers.go' }).locator('button').first().click()
+    await btn('打开 A 版第 4 行').click()
+    await wait('.source-line.marked[data-line="4"]', 'welcome')
+    await wait('.reader footer', 'gateway')
+    await btn('离开建筑').click()
+    await btn('打开 B 版第 3 行').click()
+    await wait('.source-line.marked[data-line="3"]', 'Login(){}')
+    await wait('.reader footer', 'main')
+    await btn('离开建筑').click()
+    await btn('关闭').click()
+    await btn('退出对比').click()
+    await wait('.subject', 'Initial services')
+    await btn('下一次提交').click()
+    await wait('.subject', 'Merge gateway')
+    stage('Following a route without showing generated client code')
+    await btn('城市分析').click()
+    await wait('.area-row', '枢纽区')
+    await page.getByLabel('查找服务、区域或文件').fill('gateway')
+    await page.locator('.area-row').filter({ hasText: '枢纽区' }).click()
+    await page.reload()
+    await wait('.area-detail', '枢纽区')
+    await btn('全部行政区').click()
+    assert.equal(await page.getByLabel('查找服务、区域或文件').inputValue(), 'gateway')
+    await btn('业务路线').click()
+    await btn('两点寻路').click()
+    await page.getByLabel('查找起点文件或地标').fill('idl/api/user_api.thrift')
+    await page.locator('.planner .lens-row').first().click()
+    await page.getByLabel('查找终点文件或地标').fill('app/user/handlers.go')
+    await page.locator('.planner .lens-row').first().click()
+    await wait('.study-meta', '最短路线 · 4 站')
+    await btn('交换起终点').click()
+    await wait('.study-meta', '暂无路线')
+    await btn('路线列表').click()
+    await page.getByLabel('路线类型').selectOption('rpc')
+    await page.getByLabel('查找方法或路径').fill('Login')
+    await page.locator('.route-row').first().click()
+    await wait('.route-type', '4 站')
+    await page.locator('.stop-pin').last().waitFor({ state: 'attached' })
+    assert.equal(await page.locator('.stop-pin').count(), 4)
+    await btn('查看 app/user/handlers.go 第 3 行').click()
+    await page.locator('.source-line.marked[data-line="3"]').waitFor()
+    await btn('与上一提交比较').click()
+    await wait('.diff-line.add', 'welcome')
+    await btn('打开 B 版第 4 行').click()
+    await wait('.source-line.marked[data-line="4"]', 'welcome')
+    await btn('与上一提交比较').click()
+    await wait('.diff-line.add', 'welcome')
+    await page.keyboard.press('Escape')
+    await page.locator('.diff-dialog').waitFor({ state: 'hidden' })
+    await page.locator('.source-line.marked[data-line="4"]').waitFor()
+    await page.reload()
+    await wait('.reader h1', 'handlers.go')
+    await page.locator('.source-line.marked[data-line="4"]').waitFor()
+    await btn('离开建筑').click()
+    await wait('.route-type', '4 站')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page
+      .waitForFunction(() =>
+        [...document.querySelectorAll('.stop-pin')].every((p) => {
+          const r = p.getBoundingClientRect()
+          return (
+            !!r.width &&
+            r.top >= document.querySelector('.toolbar')!.getBoundingClientRect().bottom &&
+            r.bottom <= document.querySelector('.study')!.getBoundingClientRect().top
+          )
+        }),
+      )
+      .catch(async (error) => {
+        stage(
+          JSON.stringify(
+            await page.evaluate(() =>
+              [...document.querySelectorAll('.toolbar,.study,.stop-pin')].map((el) => [
+                el.className,
+                ...['x', 'y', 'width', 'height'].map((k) =>
+                  Math.round(el.getBoundingClientRect()[k as keyof DOMRect] as number),
+                ),
+              ]),
+            ),
+          ),
+        )
+        throw error
+      })
+    stage('Inspecting contributor filters and building age in portrait')
+    await btn('路线列表').click()
+    assert.equal(await page.getByLabel('路线类型').inputValue(), 'rpc')
+    assert.equal(await page.getByLabel('查找方法或路径').inputValue(), 'Login')
+    await btn('城市健康').click()
+    await page.getByLabel('健康图层').selectOption('authors')
+    await wait('.contributor', 'Service Author')
+    await page.getByLabel('合并统计').selectOption('main')
+    await wait('.study-meta', '1 位贡献者')
+    await page.getByLabel('合并统计').selectOption('all')
+    await page.locator('.contributor').filter({ hasText: 'Service Author' }).click()
+    await wait('.study-meta', '2 栋建筑')
+    await page.getByLabel('健康图层').selectOption('age')
+    await page.getByLabel('隐藏测试').check()
+    await page.getByLabel('筛选建筑').fill('app/user/handlers.go')
+    await page.reload()
+    await wait('.heat-row', 'handlers.go')
+    assert.equal(await page.getByLabel('隐藏测试').isChecked(), true)
+    assert.equal(await page.getByLabel('筛选建筑').inputValue(), 'app/user/handlers.go')
+    await page.locator('.heat-row').first().click()
+    await page.getByTitle('回到建成版本').click()
+    await page.locator('.needle.pending').waitFor({ state: 'hidden' })
+    await btn('关闭城市分析').click()
+    await wait('.totals', '5 建筑')
+    await checkPage(page)
+  },
+)

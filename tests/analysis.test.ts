@@ -146,10 +146,10 @@ test('Go records functions called by the source, not comments, interface signatu
   )
   assert.ok(edges.every((l) => !l.inferred && !l.to.endsWith('_test.go')))
   assert.deepEqual(occurrences.get('app/server.go'), [
-    { name: 'Dispatch', line: 12, target: 'tools/dispatch.go' },
-    { name: 'Connect', line: 13, target: 'other/driver.go' },
-    { name: 'Flush', line: 14, target: 'app/utils.go' },
-    { name: 'Dispatch', line: 16, target: 'tools/dispatch.go' },
+    { name: 'Dispatch', line: 12, target: 'tools/dispatch.go', targetLine: 2 },
+    { name: 'Connect', line: 13, target: 'other/driver.go', targetLine: 2 },
+    { name: 'Flush', line: 14, target: 'app/utils.go', targetLine: 2 },
+    { name: 'Dispatch', line: 16, target: 'tools/dispatch.go', targetLine: 2 },
   ])
   assert.ok(
     links.some((l) => l.from === 'app/server_test.go' && l.to === 'app/server.go' && l.kind === 'call'),
@@ -209,7 +209,10 @@ test('contracts have include routes and an outline, never calls from service dec
       ['import', 'idl/api/types.proto'],
     ],
   )
-  assert.deepEqual(parsed.get('idl/api/user.thrift')!.outline, [{ kind: 'class', name: 'UserApi', line: 3 }])
+  assert.deepEqual(parsed.get('idl/api/user.thrift')!.outline, [
+    { kind: 'class', name: 'UserApi', line: 3 },
+    { kind: 'function', name: 'Query', receiver: 'UserApi', line: 4 },
+  ])
 })
 
 test('script imports ignore shadowed names and do not cross language boundaries', () => {
@@ -337,6 +340,62 @@ test('namespace members named call and apply stay distinct from invoking a funct
       [5, 'dispatch'],
       [6, 'dispatch'],
       [7, 'dispatch'],
+    ],
+  )
+})
+
+test('multiline Thrift and protobuf map to the method name, ignoring options, comments and strings', () => {
+  const { parsed, links } = graph({
+    'idl/api/messages.thrift': 'struct Reply {}',
+    'idl/api/pay.thrift': [
+      'namespace go pay.api',
+      'include',
+      '  "messages.thrift"',
+      'service',
+      '  PayAPI extends other.Service {',
+      '  map<string, messages.Reply>',
+      '    Create /* ignored */',
+      '    (1:i32 id) throws (1:Error bad) (api.post="https://api.test/#{ids}")',
+      '  // i32 Old()',
+      '  oneway void Ping()',
+      '}',
+    ].join('\n'),
+    'idl/rpc/ledger.proto': [
+      'syntax = "proto3"; package ledger.v1;',
+      'option go_package = "example.test/pay/gen/ledger;ledgerpb";',
+      'service Ledger {',
+      '  option (example.name) = "rpc Fiction () returns ()";',
+      '  rpc',
+      '    Create',
+      '    (Request) returns (stream Reply) {',
+      '      option (example.url) = { post: "https://example.test/create" };',
+      '    }',
+      '  rpc Void (Request) returns (Reply);',
+      '}',
+    ].join('\n'),
+  })
+  const api = parsed.get('idl/api/pay.thrift')!
+  assert.deepEqual(
+    links.map((l) => l.to),
+    ['idl/api/messages.thrift'],
+  )
+  assert.deepEqual(
+    api.outline.map((x) => [x.name, x.line]),
+    [
+      ['PayAPI', 5],
+      ['Create', 7],
+      ['Ping', 10],
+    ],
+  )
+  const rpc = parsed.get('idl/rpc/ledger.proto')!
+  assert.equal(rpc.contract?.namespace, 'ledger.v1')
+  assert.equal(rpc.contract?.module, 'example.test/pay/gen/ledger')
+  assert.deepEqual(
+    rpc.outline.map((x) => [x.name, x.line]),
+    [
+      ['Ledger', 3],
+      ['Create', 6],
+      ['Void', 10],
     ],
   )
 })

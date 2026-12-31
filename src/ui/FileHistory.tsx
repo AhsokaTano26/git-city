@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { FileDiff } from 'lucide-react'
+import { IconButton } from './Primitives.tsx'
 import type { FileChange } from '../../shared/model.ts'
 import { date, post } from '../client.ts'
 import type { View } from '../client.ts'
@@ -7,11 +9,13 @@ export function FileHistory({
   view,
   path,
   pending,
+  compare,
   visit,
 }: {
   view: View
   path: string
   pending: boolean
+  compare: (index: number) => void
   visit: (index: number) => void
 }) {
   const { revision, frame } = view
@@ -52,25 +56,35 @@ export function FileHistory({
         const commit = revision.commits[index]
         const same = first + i === current
         return (
-          <button
-            key={index}
-            title={commit.message + ' · ' + commit.author}
-            disabled={pending}
-            ref={same ? active : undefined}
-            className={same ? 'current' : ''}
-            aria-current={same ? 'true' : undefined}
-            onClick={() => visit(kind === 'remove' ? index - 1 : index)}
-          >
-            <span>
-              <small>
-                <strong className={'edit-' + kind}>
-                  {{ add: '新建', edit: '修改', remove: '拆除' }[kind]}
-                </strong>
-                {date(commit.time)}　{commit.id.slice(0, 7)}
-              </small>
-              <b>{commit.message || '（无提交说明）'}</b>
-            </span>
-          </button>
+          <div className="file-event" key={index}>
+            <button
+              title={commit.message + ' · ' + commit.author}
+              disabled={pending}
+              ref={same ? active : undefined}
+              className={same ? 'current' : ''}
+              aria-current={same ? 'true' : undefined}
+              onClick={() => visit(kind === 'remove' ? index - 1 : index)}
+            >
+              <span>
+                <small>
+                  <strong className={'edit-' + kind}>
+                    {{ add: '新建', edit: '修改', remove: '拆除' }[kind]}
+                  </strong>
+                  {date(commit.time)}　{commit.id.slice(0, 7)}
+                </small>
+                <b>{commit.message || '（无提交说明）'}</b>
+              </span>
+            </button>
+            {index > 0 && (
+              <IconButton
+                label={'查看差异 ' + commit.id.slice(0, 7)}
+                disabled={pending}
+                onClick={() => compare(index)}
+              >
+                <FileDiff size={16} />
+              </IconButton>
+            )}
+          </div>
         )
       })}
       {last < items.length && (

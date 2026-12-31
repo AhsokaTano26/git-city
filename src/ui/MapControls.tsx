@@ -1,5 +1,6 @@
 import type { PointerEvent } from 'react'
 import {
+  Activity,
   ChevronLeft,
   Layers,
   Minus,
@@ -27,6 +28,7 @@ const rows = [
 ] as const
 
 export function MapControls({
+  health,
   setLayers,
   links,
   layers,
@@ -36,6 +38,7 @@ export function MapControls({
   disabled,
   engine,
 }: {
+  health: () => void
   links: Connection[]
   layers: Settings
   setLayers: (data: Settings) => void
@@ -77,6 +80,10 @@ export function MapControls({
                   <i className="switch" />
                 </button>
               ))}
+              <button onClick={health} disabled={disabled}>
+                <Activity size={17} />
+                城市健康
+              </button>
             </div>
           )}
           <button

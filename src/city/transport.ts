@@ -251,6 +251,7 @@ export function trafficOverlay(
   material: T.Material,
   xray = false,
   plan?: Plan,
+  guided = false,
 ) {
   const group = new T.Group()
   const tracks = new Batch()
@@ -306,7 +307,7 @@ export function trafficOverlay(
         const id = segmentId(a, b) + kind
         if (painted.has(id)) continue
         painted.add(id)
-        if (metro || focus) {
+        if (metro || focus || guided) {
           const w = metro ? (focus ? 0.32 : layers.all ? 0.36 : 0.26) : 0.23
           strip(
             tracks,
@@ -320,7 +321,7 @@ export function trafficOverlay(
           strip(tracks, a, b, 0, y + 0.009, w, color)
           const dx = (b.x - a.x) / len,
             dz = (b.z - a.z) / len
-          if (focus && len > 2.5) {
+          if ((focus || guided) && len > 2.5) {
             const x = (a.x + b.x) / 2,
               z = (a.z + b.z) / 2
             const tip: [number, number, number] = [x + dx * 0.38, y + 0.024, z + dz * 0.38]
@@ -353,7 +354,7 @@ export function trafficOverlay(
           }
         }
       }
-      if (metro || focus) {
+      if (metro || focus || guided) {
         for (const index of [1, points.length - 2]) {
           const p = points[index],
             key = nodeId(p.x, p.z) + kind

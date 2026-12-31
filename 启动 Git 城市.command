@@ -8,8 +8,8 @@ if ! command -v npm >/dev/null || ! node -e 'let [m,n]=process.versions.node.spl
   read -r "?按回车退出"
   exit 1
 fi
-if [[ ! -d node_modules ]]; then
-  echo "首次启动，正在安装依赖…"
+if [[ ! -d node_modules || ! -f node_modules/diff/package.json ]]; then
+  echo "正在安装本版依赖…"
   npm ci --no-audit --no-fund
 fi
 echo "请保留这个终端窗口。按 Ctrl+C 停止本地服务。"

@@ -21,6 +21,7 @@ import { sailing } from './river.ts'
 import { lamps } from './lamps.ts'
 import { routes, trafficOverlay } from './transport.ts'
 import type { Layers, Route } from './transport.ts'
+import { MapPaint, type Overlay } from './overlay.ts'
 
 export interface CityActions {
   select(path: string | null, focus?: boolean): void
@@ -89,6 +90,9 @@ export class Engine {
   private room?: { target: HTMLCanvasElement; path: string; floor: number; side: number }
   private blocks = new T.Group()
   private highlights = new T.Group()
+  private tint = new MapPaint()
+  private hasGhost = false
+  private overlay?: Overlay
   private towers = new Map<string, Tower>()
   private chunks = new Map<string, CityChunk>()
   private moves: Tween[] = []
@@ -109,6 +113,8 @@ export class Engine {
   private stage: HTMLCanvasElement
   private labelRoot: HTMLDivElement
   private tooltip: HTMLDivElement
+  private areaLabels: { node: HTMLButtonElement; anchor: Site }[] = []
+  private stops: { node: HTMLButtonElement; anchor: Site }[] = []
   private labels: { node: HTMLButtonElement; anchor: Site }[] = []
   private compass: HTMLElement
   private observer: ResizeObserver
@@ -254,17 +260,19 @@ export class Engine {
         base(site.file.path) +
         '  ·  ' +
         site.file.lines.toLocaleString() +
-        ' 行'
+        ' 行' +
+        (this.overlay?.notes?.get(site.file.path) ? ' · ' + this.overlay.notes.get(site.file.path) : '')
       this.tooltip.hidden = false
       this.tooltip.style.transform = `translate(${Math.max(10, Math.min(x + 14, this.rig.width - this.tooltip.offsetWidth - 12))}px,${Math.max(8, y - 42)}px)`
     } else this.tooltip.hidden = true
   }
 
-  setFrame(session: string, snapshot: Snapshot, seconds: number) {
+  setFrame(session: string, snapshot: Snapshot, seconds: number, keepCamera = false) {
     if (snapshot === this.frame && session === this.session) return
     const first = session !== this.session
     const prev = this.frame
     this.frame = snapshot
+    this.hasGhost = snapshot.files.some((f) => f.ghost)
     if (
       !first &&
       prev &&
@@ -282,6 +290,7 @@ export class Engine {
       prev.files.every(
         (f, i) =>
           f.path === snapshot.files[i].path &&
+          f.ghost === snapshot.files[i].ghost &&
           f.hash === snapshot.files[i].hash &&
           f.parcel?.born === snapshot.files[i].parcel?.born &&
           f.entry === snapshot.files[i].entry,
@@ -330,7 +339,13 @@ export class Engine {
     // Going back to the very beginning is a new establishing shot. Dismantling
     // a whole skyline over the first file would hide it for most of its frame.
     const restart = snapshot.index === 0 && !!prev && prev.index > 1
-    const animate = !resetBuildings && !restart && !this.reduced && !this.paused
+    const animate =
+      !resetBuildings &&
+      !restart &&
+      !this.reduced &&
+      !this.paused &&
+      !keepCamera &&
+      !prev?.files.some((f) => f.ghost)
     if (this.shore) disposeTree(this.shore.mesh)
     this.shore = animate && rebuild ? recedingLand(this.plan, plan, this.solid) : undefined
     if (this.shore) {
@@ -391,6 +406,7 @@ export class Engine {
       const old = this.towers.get(path)
       if (
         old &&
+        old.site.file.ghost === site.file.ghost &&
         old.site.file.hash === site.file.hash &&
         old.site.use.landmark === site.use.landmark &&
         old.site.clock === site.clock &&
@@ -400,17 +416,17 @@ export class Engine {
         if (lod === 2) {
           if (old.mesh) disposeTree(old.mesh)
           old.mesh = null
-          still(old.site)
+          if (!site.file.ghost) still(old.site)
         }
         continue
       }
       if (old?.mesh) disposeTree(old.mesh)
       const moving = canAnimate() && (!old || old.site.file.hash !== site.file.hash)
-      const mesh = lod < 2 || moving ? createMesh(site) : null
+      const mesh = !site.file.ghost && (lod < 2 || moving) ? createMesh(site) : null
       if (mesh && moving) {
         mesh.scale.y = old ? old.site.height / site.height : 0.012
         track(mesh, site, old ? 'edit' : 'add')
-      } else if (!mesh) still(site)
+      } else if (!mesh && !site.file.ghost) still(site)
       const box = new T.Box3(
         new T.Vector3(site.x - site.w / 2, 0, site.z - site.d / 2),
         new T.Vector3(site.x + site.w / 2, silhouette(site), site.z + site.d / 2),
@@ -436,8 +452,9 @@ export class Engine {
     this.plan = plan
     this.lamps.place(plan, lod < 2)
     this.routeList = routes(plan, snapshot.links)
-    this.rig.setPlan(plan)
-    if (first || (restart && !this.rig.walking)) this.rig.reset(true)
+    this.rig.setPlan(plan, keepCamera)
+    if (first || (!keepCamera && restart && !this.rig.walking)) this.rig.reset(true)
+    this.tint.draw(this.world, plan, this.overlay)
     this.shadowUpdated = false
     this.makeLabels()
     this.highlight()
@@ -474,27 +491,44 @@ export class Engine {
     if (this.selected === path && this.tracing === tracing) return
     this.selected = path
     this.tracing = tracing
-    if (!path) this.rig.releasePanel()
+    if (!path && !this.overlay) this.rig.releasePanel()
     if (this.plan) {
       this.highlight()
       this.redrawRoutes()
     }
   }
 
+  setOverlay(value?: Overlay) {
+    if (this.overlay === value) return
+    const redraw = !!(this.overlay?.route || value?.route)
+    this.overlay = value
+    if (!this.plan) return
+    this.tint.draw(this.world, this.plan, value)
+    this.makeStops()
+    if (redraw) this.redrawRoutes()
+    this.dirty = true
+  }
+  focusGroup(paths: string[]) {
+    if (!this.plan) return
+    this.rig.panelOverview('study', paths)
+    this.dirty = true
+  }
   private redrawRoutes() {
     if (this.traffic) disposeTree(this.traffic.group)
-    const xray = (this.layers.all || !!this.tracing) && !this.rig.walking && !this.paused
+    const guided = this.overlay?.route
+    const xray = (this.layers.all || !!this.tracing || !!guided?.length) && !this.rig.walking && !this.paused
     for (const obj of this.blocks.children) {
       if (obj instanceof T.Mesh) obj.material = xray ? this.ghost : this.solid
     }
     this.traffic = trafficOverlay(
-      this.routeList,
-      this.layers,
-      this.selected,
-      this.tracing,
+      guided ? routes(this.plan, guided) : this.routeList,
+      guided ? { ...this.layers, calls: true, metro: true, all: true } : this.layers,
+      guided ? (this.overlay?.origin ?? null) : this.selected,
+      guided ? null : this.tracing,
       xray ? this.through : this.painted,
       xray,
       this.plan,
+      !!guided?.length,
     )
     this.world.add(this.traffic.group)
     this.dirty = true
@@ -592,26 +626,94 @@ export class Engine {
         return { node, anchor }
       })
     this.labels = landmarks.concat(districts)
+    this.makeStops()
+  }
+  private makeStops() {
+    for (const { node } of this.areaLabels) node.remove()
+    this.areaLabels = []
+    for (const { path, label, count } of this.overlay?.areas ?? []) {
+      const anchor = this.plan.sites.get(path)
+      if (!anchor) continue
+      const node = document.createElement('button')
+      node.type = 'button'
+      node.hidden = true
+      node.className = 'district-pin area-pin'
+      node.title = label + ' · ' + count + ' 栋'
+      node.style.setProperty('--district', this.overlay!.colors.get(path) ?? '#80d3c3')
+      const text = document.createElement('span'),
+        total = document.createElement('i')
+      text.textContent = label
+      total.textContent = String(count)
+      node.append(text, total)
+      node.addEventListener('click', () => this.events.select(path, true))
+      this.labelRoot.appendChild(node)
+      this.areaLabels.push({ node, anchor })
+    }
+    for (const { node } of this.stops) node.remove()
+    this.stops = []
+    const route = this.overlay?.route
+    if (!route?.length) return
+    const sequence = [route[0].from, ...route.map((h) => h.to)]
+    for (const [i, path] of sequence.entries()) {
+      const anchor = this.plan.sites.get(path)
+      if (!anchor) continue
+      const node = document.createElement('button')
+      node.type = 'button'
+      node.className = 'stop-pin'
+      node.hidden = true
+      node.title = `第 ${i + 1} 站 · ${path}`
+      node.textContent = String(i + 1)
+      node.setAttribute('aria-label', node.title)
+      node.style.setProperty('--stop', this.overlay!.colors.get(path) ?? '#ffbd56')
+      node.addEventListener('click', () => this.locate(path))
+      this.labelRoot.appendChild(node)
+      this.stops.push({ node, anchor })
+    }
+  }
+  private positionStops() {
+    const { camera, width: w, height: h } = this.rig
+    const v = new T.Vector3()
+    const taken: { x: number; y: number }[] = []
+    for (const { node, anchor } of this.stops) {
+      v.set(anchor.x, silhouette(anchor) + 0.4, anchor.z).project(camera)
+      const x = Math.round(((v.x + 1) * w) / 2),
+        roof = Math.round(((1 - v.y) * h) / 2)
+      let y = roof - 22
+      while (taken.some((t) => Math.abs(x - t.x) < 30 && Math.abs(y - t.y) < 30)) y -= 31
+      node.hidden =
+        this.justEntered || this.rig.walking || v.z < -1 || v.z > 1 || x < 12 || x > w - 12 || y < 50 || y > h
+      if (node.hidden) continue
+      node.style.setProperty('--stem', Math.max(0, roof - y - 11) + 'px')
+      node.style.transform = `translate(${x}px,${y}px) translate(-50%,-50%)`
+      taken.push({ x, y })
+    }
   }
   private positionLabels() {
+    if (this.stops.length) this.positionStops()
     const { camera, width: w, height: h } = this.rig
     const boards: { x: number; y: number; radius: number }[] = []
     const civic = !!this.labels[0]?.node.classList.contains('place-pin')
     const limit = w < 620 ? 3 : w < 950 ? 4 : civic ? (w < 1260 ? 6 : 8) : 5
     const short = w > h && h <= 530
     const v = new T.Vector3()
-    for (const { node, anchor } of this.labels) {
+    for (const { node, anchor } of this.areaLabels.length
+      ? [...this.areaLabels, ...this.labels]
+      : this.labels) {
+      const area = node.classList.contains('area-pin')
       const place = node.classList.contains('place-pin')
       const overview = this.rig.autoFit && civic
       let hide =
         !this.layers.labels ||
+        (this.overlay?.labels === false && !area) ||
         this.rig.walking ||
         this.justEntered ||
         boards.length >= limit ||
         (overview && !place && boards.length > 0) ||
         (!!this.selected && !!this.plan.sites.get(this.selected)?.use.landmark && !this.rig.autoFit)
       if (!hide) {
-        v.set(anchor.x, place ? silhouette(anchor) + 0.57 : anchor.height + 0.9, anchor.z).project(camera)
+        v.set(anchor.x, place || area ? silhouette(anchor) + 0.57 : anchor.height + 0.9, anchor.z).project(
+          camera,
+        )
         const x = ((v.x + 1) * w) / 2,
           y = ((1 - v.y) * h) / 2 - (w < 720 ? 15 : 31)
         const radius = place
@@ -626,6 +728,10 @@ export class Engine {
           y < (short ? 74 : w < 720 ? 85 : 103) ||
           y > h - (short ? 86 : w < 720 ? 184 : 153) ||
           boards.some((b) => Math.abs(x - b.x) < b.radius + radius + 12 && Math.abs(y - b.y) < 66) ||
+          (area &&
+            (this.rig.bottomPanel
+              ? y > h * 0.57 - 184
+              : x + radius > w - Math.min(410, Math.max(335, w * 0.3)))) ||
           (!!this.selected && w >= 800 && x > w - 415)
         if (!hide) {
           boards.push({ x, y, radius })
@@ -670,12 +776,20 @@ export class Engine {
     this.justEntered = true
     this.tooltip.hidden = true
     this.rig.enter(site, () => {
-      this.paused = true
-      this.highlights.visible = false
-      if (this.traffic) this.traffic.group.visible = false
-      for (const obj of this.blocks.children) if (obj instanceof T.Mesh) obj.material = this.solid
+      this.beginReading()
       complete()
     })
+  }
+  // File mode has no door animation. Still use the same interior so a
+  // history jump back to a 3D frame immediately brings the window to life.
+  beginReading() {
+    this.justEntered = true
+    this.tooltip.hidden = true
+    this.tint.group.visible = false
+    this.paused = true
+    this.highlights.visible = false
+    if (this.traffic) this.traffic.group.visible = false
+    for (const obj of this.blocks.children) if (obj instanceof T.Mesh) obj.material = this.solid
   }
   showWindow(target: HTMLCanvasElement, path: string, floor: number, side: number) {
     this.room = { target, path, floor, side }
@@ -683,6 +797,7 @@ export class Engine {
     this.dirty = true
   }
   exit() {
+    this.tint.group.visible = true
     const wasInside = this.paused
     this.room = undefined
     this.paused = false
@@ -825,7 +940,10 @@ export class Engine {
   }
 
   private renderView(camera: T.PerspectiveCamera, time: number, changed: boolean) {
-    const active = this.paused || this.rig.walking || (!this.layers.all && !this.tracing)
+    const active =
+      this.paused ||
+      this.rig.walking ||
+      (!this.layers.all && !this.tracing && !this.overlay?.route?.length && !this.hasGhost)
     this.detail.update(
       this.world,
       camera.position,
@@ -864,6 +982,7 @@ export class Engine {
     this.stage.removeEventListener('webglcontextlost', this.contextLost)
     this.labelRoot.replaceChildren()
     this.detail.clear()
+    this.tint.dispose()
     disposeTree(this.world)
     this.signs.dispose()
     this.sun.shadow.dispose()

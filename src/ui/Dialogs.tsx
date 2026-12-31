@@ -49,7 +49,8 @@ export function RepoDialog({
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          submit({ path, scope, theme })
+          const same = !!localPath && localPath === path && !app.view?.revision.demo
+          submit({ path, scope, theme, branch: same ? app.view?.revision.branch : undefined })
         }}
       >
         <label htmlFor="git-path">本地 Git 仓库</label>
@@ -357,11 +358,15 @@ export function ChangeDialog({
   view,
   close,
   history,
+  compare,
+  merge,
   go,
 }: {
   view: NonNullable<RepositoryState['view']>
   close: () => void
   history: () => void
+  compare: () => void
+  merge: () => void
   go: (index: number, path: string) => void
 }) {
   const { frame, revision } = view
@@ -374,6 +379,16 @@ export function ChangeDialog({
         <p>
           {date(commit.time, true)} UTC · {commit.author} · {commit.id.slice(0, 7)}
         </p>
+      </div>
+      <div className="change-actions">
+        <button className="minor" onClick={compare}>
+          对比版本
+        </button>
+        {!revision.demo && (commit.parents?.length ?? 0) > 1 && (
+          <button className="minor" onClick={merge}>
+            展开合并
+          </button>
+        )}
       </div>
       <div className="options scroll">
         {frame.edits.map((e) => (
@@ -416,7 +431,7 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
           <dt>单击 / 双击建筑</dt>
           <dd>查看关联 / 进入建筑，阅读当前提交的文件。</dd>
           <dt>街址与历史</dt>
-          <dd>文件在存续期间地址固定。空地上短暂保留拆除后的地基，后续新楼可以使用这块地。</dd>
+          <dd>同一仓库会话内，不同分支的相同文件路径共享地址。拆除后会短暂留下地基，重建时重新计龄。</dd>
           {!!directory(frame.files, frame.theme).places.length && (
             <>
               <dt>城市地标</dt>
@@ -452,6 +467,28 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
         <p>
           Go
           地铁按来源文件和导入包合并，每个包选择一个文件作为站点。调用道路连接到函数声明所在的文件。按目录或语法特征匹配的关系会标为「推测」。
+        </p>
+        <h3>版本对比</h3>
+        <p>
+          点「对比」分别选择 A 和 B。切换「A 版」「变化」「B
+          版」可在同一位置观察变化。点变更清单里的文件查看逐行差异，点左侧行号读 A 版，右侧行号读 B
+          版。合并提交可从变更面板展开，离线包仅含主线。
+        </p>
+        <h3>城市分析</h3>
+        <dl>
+          <dt>行政区</dt>
+          <dd>查看服务的街区、代码规模和跨区调用。点区名或地图上的色牌，展开街区后可阅读或追踪建筑。</dd>
+          <dt>业务路线</dt>
+          <dd>
+            搜方法名，按站点编号跟随路线。点行号直达声明或调用处。「两点寻路」按方向查找文件间的连接。推断关系可能与实际运行不同。
+          </dd>
+          <dt>城市健康</dt>
+          <dd>
+            查看热点、贡献者、建筑年代、最近修改和被引用数。点击排行可回到建成时的版本。「含支线」统计普通提交并排除合并点，「主线」按第一父链统计。只计算当前文件最近一次建成以后的记录。
+          </dd>
+        </dl>
+        <p>
+          超过 4,000 栋或 96 MiB 时自动进入文件模式，仍可阅读、比较和播放。刷新页面会在本标签页恢复浏览位置。
         </p>
         <h3>当前数据</h3>
         <p>

@@ -1,12 +1,15 @@
 import ts from 'typescript'
 import { posix } from 'node:path'
-import type { Connection, DocumentContent, OutlineItem, SourceFile } from '../shared/model.ts'
+import type { BusinessLink, Connection, DocumentContent, OutlineItem, SourceFile } from '../shared/model.ts'
 import { base, folder, lineCount } from '../shared/model.ts'
 import { language } from './languages.ts'
 import { connectGo, parseGo } from './go.ts'
 import type { GoSource } from './go.ts'
+import type { PathResolver } from './paths.ts'
+import { parseContract, connectContracts, type Contract } from './contracts.ts'
 
 interface Usage {
+  line?: number
   spec: string
   bindings: [string, string][]
   reexport?: boolean
@@ -20,6 +23,7 @@ export interface Parsed {
   calls: Call[]
   exports: Map<string, string>
   go?: GoSource
+  contract?: Contract
 }
 
 const scriptLang = new Set(['JavaScript', 'TypeScript', 'Vue', 'Svelte', 'Astro'])
@@ -281,21 +285,6 @@ function parseScript(path: string, source: string, out: Parsed) {
   walk(tree)
 }
 
-function parseContract(source: string, out: Parsed) {
-  const rows = source.replace(/\/\*[\s\S]*?\*\//g, (s) => s.replace(/[^\n]/g, ' ')).split('\n')
-  for (const [i, row] of rows.entries()) {
-    const include = /^\s*(?:include|import(?:\s+(?:public|weak))?)\s*["']([^"']+)["']/.exec(row)
-    if (include) out.imports.push({ spec: include[1], bindings: [] })
-    const item = /^\s*(service|struct|enum|union|exception|message|rpc)\s+(\w+)/.exec(row)
-    if (item)
-      out.outline.push({
-        name: item[2],
-        line: i + 1,
-        kind: item[1] === 'service' ? 'class' : item[1] === 'rpc' ? 'function' : 'type',
-      })
-  }
-}
-
 function collectCalls(code: string, line: number, out: Parsed, skip?: string) {
   for (const m of code.matchAll(/(?:\b([a-zA-Z_$][\w$]*)\s*(?:\.|::)\s*)?\b([A-Za-z_$][\w$]*)\s*\(/g)) {
     if (m[2] !== skip && !/^(if|while|for|return|catch|switch)$/.test(m[2]))
@@ -374,12 +363,15 @@ export function connect(
   files: SourceFile[],
   parsed: Map<string, Parsed>,
   modules = new Map<string, string>(),
+  alias?: PathResolver,
 ) {
   const goLinks: Connection[] = []
+  const business: BusinessLink[] = []
   const occurrences = new Map<string, DocumentContent['occurrences']>()
   const goFiles = files.filter((f) => f.language === 'Go')
   if (goFiles.length) {
-    connectGo(goFiles, parsed, modules, goLinks, occurrences)
+    connectGo(goFiles, parsed, modules, goLinks, occurrences, business)
+    connectContracts(files, parsed, business)
     files = files.filter((f) => f.language !== 'Go')
   }
   const paths = new Set(files.map((f) => f.path))
@@ -422,10 +414,17 @@ export function connect(
       dir = folder(file.path)
     let target: string | undefined
     if (scriptLang.has(file.language)) {
+      if (!spec.startsWith('.') && !spec.startsWith('/')) {
+        const mapped = alias?.(file.path, spec, lookup)
+        if (mapped !== undefined) return mapped && mapped !== file.path ? [mapped] : []
+      }
       if (spec.startsWith('.')) target = lookup(posix.join(dir, spec))
-      else if (spec.startsWith('@/') || spec.startsWith('~/'))
-        target = lookup('src/' + spec.slice(2)) ?? lookup(spec.slice(2))
-      else if (spec.startsWith('src/') || spec.startsWith('/')) target = lookup(spec.replace(/^\//, ''))
+      else if (spec.startsWith('@/') || spec.startsWith('~/')) {
+        const root = dir.match(/^(.*?)(?:^|\/)src(?:\/|$)/)?.[1]
+        target =
+          lookup(posix.join(root || '.', 'src', spec.slice(2))) ??
+          lookup(posix.join(root || '.', spec.slice(2)))
+      } else if (spec.startsWith('src/') || spec.startsWith('/')) target = lookup(spec.replace(/^\//, ''))
     } else if (file.language === 'Python') {
       const dots = spec.match(/^\.+/)?.[0].length ?? 0
       const key = spec.slice(dots).replaceAll('.', '/')
@@ -458,6 +457,7 @@ export function connect(
     }
     const names = links.get(key)!.names
     if (name && !names.includes(name)) names.push(name)
+    return links.get(key)
   }
   for (const f of files) {
     const list = parsed.get(f.path)!.imports.map((u) => ({ ...u, targets: resolve(f, u) }))
@@ -527,10 +527,18 @@ export function connect(
         if (from.length === 1) target = from[0]
       }
       if (target && target !== f.path) {
-        link(f.path, target, 'call', member)
-        entries.push({ target, name: member, line })
+        const road = link(f.path, target, 'call', member)
+        const declarations = parsed.get(target)?.outline.filter((o) => o.name === member) ?? []
+        const targetLine =
+          declarations.length === 1 && scriptLang.has(f.language) ? declarations[0].line : undefined
+        if (road && targetLine) {
+          road.declarations ??= []
+          if (!road.declarations.some((d) => d.name === member))
+            road.declarations.push({ name: member, line: targetLine })
+        }
+        entries.push({ target, name: member, line, ...(targetLine ? { targetLine } : {}) })
       }
     }
   }
-  return { links: [...goLinks, ...links.values()], occurrences }
+  return { links: [...goLinks, ...links.values()], occurrences, business }
 }

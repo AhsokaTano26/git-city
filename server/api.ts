@@ -6,9 +6,18 @@ import { City } from './city.ts'
 import { demoProject } from './demo.ts'
 import { localProject, UserError } from './git.ts'
 import type { OpenOptions } from '../shared/model.ts'
+import { Review } from './review.ts'
+import type { Endpoint, Period } from '../shared/review.ts'
 
 interface Input extends OpenOptions {
   index?: number
+  left?: Endpoint
+  right?: Endpoint
+  oldPath?: string
+  query?: string
+  offset?: number
+  period?: Period
+  includeMerged?: boolean
 }
 
 async function readRequest(req: IncomingMessage): Promise<Input> {
@@ -25,9 +34,15 @@ async function readRequest(req: IncomingMessage): Promise<Input> {
     throw new UserError('请求格式不正确。')
   }
   if (!data || Array.isArray(data) || typeof data !== 'object') throw new UserError('请求格式不正确。')
-  for (const key of ['path', 'scope', 'branch', 'session']) {
+  for (const key of ['path', 'scope', 'branch', 'session', 'anchor', 'commit', 'oldPath', 'query']) {
     if (data[key] !== undefined && typeof data[key] !== 'string') throw new UserError('参数格式不正确。')
   }
+  for (const key of ['index', 'offset'])
+    if (data[key] !== undefined && (!Number.isSafeInteger(data[key]) || data[key] < 0))
+      throw new UserError('索引无效。')
+  if (data.includeMerged !== undefined && typeof data.includeMerged !== 'boolean')
+    throw new UserError('参数格式不正确。')
+  if (data.period !== undefined && ![0, 30, 90].includes(data.period)) throw new UserError('统计范围无效。')
   if (data.theme !== undefined && !['auto', 'general', 'harbor'].includes(data.theme))
     throw new UserError('未识别的城市主题。')
   return data
@@ -35,6 +50,7 @@ async function readRequest(req: IncomingMessage): Promise<Input> {
 
 export function api(initialPath?: string) {
   const sessions = new Map<string, City>()
+  const reviews = new WeakMap<City, Review>()
   function getSession(id?: string) {
     const city = id && sessions.get(id)
     if (!city) throw new UserError('仓库会话已过期，请重新打开仓库。')
@@ -61,17 +77,34 @@ export function api(initialPath?: string) {
         : data.demo || path === undefined
           ? await demoProject()
           : await localProject(path, data.scope)
-      const city = await City.open(project, data.branch, data.theme ?? previous?.revision.theme)
+      const city = await City.open(project, data.branch, data.theme ?? previous?.revision.theme, data.anchor)
       const revision = city.revision
       // Open the built-in tour at the 4.4.0 release, with room to explore in both directions.
       const tour =
         revision.demo && !data.branch ? revision.commits.findIndex((c) => c.id.startsWith('7ccd4a2d1')) : -1
-      const frame = await city.frame(tour >= 0 ? tour : revision.commits.length - 1)
+      const requested = data.commit ? revision.commits.findIndex((c) => c.id === data.commit) : -1
+      const frame = await city.frame(
+        requested >= 0 ? requested : tour >= 0 ? tour : revision.commits.length - 1,
+      )
+      reviews.set(city, new Review(city))
       if (sessions.size >= 6) sessions.delete(sessions.keys().next().value!)
       sessions.set(revision.session, city)
-      return { revision, frame }
+      return {
+        revision,
+        frame,
+        initialPath: !revision.demo && !previous && !data.path ? initialPath : undefined,
+      }
     }
     const city = getSession(data.session)
+    const review = reviews.get(city)!
+    if (url === '/api/versions')
+      return (await review.branch(data.branch ?? city.revision.branch, data.anchor)).revision.commits
+    if (url === '/api/merge') return review.merged(data.index ?? -1)
+    if (url === '/api/compare') return review.compare(data.left!, data.right!)
+    if (url === '/api/diff') return review.diff(data.left!, data.right!, data.path ?? '', data.oldPath)
+    if (url === '/api/catalog') return city.catalog(data.index ?? -1, data.query ?? '', data.offset ?? 0)
+    if (url === '/api/activity')
+      return review.insights(data.index ?? -1, data.period ?? 0, !!data.includeMerged)
     if (url === '/api/frame') return city.frame(data.index ?? -1)
     if (url === '/api/file-history') return city.fileHistory(data.path ?? '')
     if (url === '/api/source') return city.source(data.index ?? -1, data.path ?? '')

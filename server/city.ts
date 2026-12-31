@@ -2,12 +2,70 @@ import type { DocumentContent, Edit, FileChange, Revision, Snapshot, SourceFile 
 import { Timeline, UserError } from './git.ts'
 import type { Project } from './git.ts'
 import { language } from './languages.ts'
+import { ownerAt } from './go.ts'
 import { connect, parseFile } from './analysis.ts'
 import type { Parsed } from './analysis.ts'
 import { randomUUID } from 'node:crypto'
 import { boundedSet } from '../shared/cache.ts'
 import type { Theme } from '../shared/model.ts'
 import { Parcels, maxBuildings } from '../shared/parcels.ts'
+import { MAX_BYTES } from './git.ts'
+
+const registries = new WeakMap<Project, Promise<Parcels>>()
+const parsedByProject = new WeakMap<Project, Map<string, Parsed>>()
+const sourceKey = (path: string, hash: string) => hash + path.slice(path.lastIndexOf('.'))
+const isGoEntry = (info: Parsed) =>
+  !!info.go && !info.go.toolOnly && info.go.pkg === 'main' && info.go.functions.has('main')
+const totalBytes = (project: Project, tree: Map<string, string>) =>
+  [...new Set(tree.values())].reduce((n, id) => n + (project.sizes?.get(id) ?? 0), 0)
+
+function cacheFor(project: Project) {
+  if (!parsedByProject.has(project)) parsedByProject.set(project, new Map())
+  return parsedByProject.get(project)!
+}
+function ledgerFor(project: Project, head: string, timeline: Timeline) {
+  const old = registries.get(project)
+  if (old) return old
+  const pending = (async () => {
+    const anchor =
+      project.branches.get('main') ?? project.branches.get('master') ?? project.branches.get(project.current)!
+    const changes = anchor === head ? timeline.changes : await project.history(anchor)
+    const baseline = changes.length ? new Timeline(changes) : timeline
+    const tip = baseline.at(baseline.changes.length - 1)
+    const scope = project.demo ? '' : project.scope
+    const paths = tip.size <= maxBuildings ? [...tip.keys()] : []
+    // Reuse parsed Go headers across branches. A library named main.go
+    // must not take the city-centre plot away from the executable.
+    const hints = new Map<string, boolean>()
+    if (paths.length && project.manifests && totalBytes(project, tip) <= 96 * MAX_BYTES) {
+      const cache = cacheFor(project)
+      const golang = paths.filter((path) => path.endsWith('.go'))
+      const need = [...new Set(golang.map((p) => tip.get(p)!))]
+      const [bodies, config] = await Promise.all([
+        project.blobs(need),
+        project.manifests(baseline.changes.at(-1)!.meta.id, paths),
+      ])
+      for (const path of golang) {
+        const id = tip.get(path)!,
+          key = sourceKey(path, id)
+        const source = bodies.get(id)
+        if (source === undefined) continue
+        const info = cache.get(key) ?? parseFile(path, source)
+        hints.set(path, isGoEntry(info))
+        boundedSet(cache, key, info, 5000)
+      }
+      for (const path of config.entries) if (!hints.has(path)) hints.set(path, true)
+    }
+    const ledger = Parcels.registry(paths, scope, hints)
+    // Reserve extinct paths as well, so switching the first branch opened
+    // after a reload cannot move shared buildings.
+    new Parcels(baseline.changes, scope, undefined, ledger)
+    return ledger
+  })()
+  registries.set(project, pending)
+  pending.catch(() => registries.delete(project))
+  return pending
+}
 
 interface Analyzed {
   snapshot: Snapshot
@@ -19,20 +77,50 @@ export class City {
   timeline: Timeline
   revision: Revision
   project: Project
-  private parsed = new Map<string, Parsed>()
+  private parsed: Map<string, Parsed>
   private recent = new Map<number, Analyzed>()
   private pending = new Map<number, Promise<Analyzed>>()
 
-  static async open(project: Project, branch = project.current, theme: Theme = 'auto') {
+  static async open(project: Project, branch = project.current, theme: Theme = 'auto', anchor?: string) {
     const hash = project.branches.get(branch)
     if (!hash) throw new UserError('找不到该分支。')
-    return new City(project, branch, new Timeline(await project.history(hash)), theme)
+    if (anchor && anchor !== hash) {
+      if (!project.assertReachable) throw new UserError('离线示例只提供已打包的主线提交。')
+      await project.assertReachable(anchor, hash)
+    }
+    let changes = await project.history(anchor ?? hash)
+    // Path-limited git log can omit an explicitly selected merge parent.
+    // Preserve its actual SHA and metadata with the unchanged scoped tree.
+    if (anchor && project.scope && changes.at(-1)?.meta.id !== anchor && project.commit) {
+      const meta = await project.commit(anchor)
+      const last = changes.at(-1)
+      changes = [
+        ...changes,
+        {
+          meta: { ...meta, added: 0, edited: 0, removed: 0 },
+          updates: [],
+          excludedGenerated: last?.excludedGenerated,
+          omissions: last?.omissions,
+        },
+      ]
+    }
+    const timeline = new Timeline(changes)
+    const city = new City(
+      project,
+      branch,
+      timeline,
+      theme,
+      await ledgerFor(project, anchor ?? hash, timeline),
+    )
+    if (anchor) city.revision.anchor = anchor
+    return city
   }
 
-  private constructor(project: Project, branch: string, timeline: Timeline, theme: Theme) {
+  private constructor(project: Project, branch: string, timeline: Timeline, theme: Theme, ledger: Parcels) {
     this.project = project
+    this.parsed = cacheFor(project)
     this.timeline = timeline
-    this.parcels = new Parcels(timeline.changes, project.demo ? '' : project.scope)
+    this.parcels = new Parcels(timeline.changes, project.demo ? '' : project.scope, undefined, ledger)
     this.revision = {
       theme,
       session: randomUUID(),
@@ -70,12 +158,25 @@ export class City {
       path,
       kind: !id ? 'remove' : previous?.has(path) ? 'edit' : 'add',
     }))
-    if (tree.size > maxBuildings)
-      throw new UserError(
-        `此版本包含 ${tree.size.toLocaleString()} 个源码文件，请在「源码目录」中指定子目录（每次最多 4,000 栋）。`,
-      )
+    const bytes = totalBytes(this.project, tree)
+    if (tree.size > maxBuildings || bytes > 96 * MAX_BYTES) {
+      return {
+        snapshot: {
+          index,
+          theme: this.revision.theme,
+          files: [],
+          links: [],
+          edits,
+          overflow: { total: tree.size, reason: tree.size > maxBuildings ? 'count' : 'bytes' },
+          excludedGenerated: change.excludedGenerated ?? 0,
+          omissions: change.omissions,
+          skipped: (change.omissions?.binary ?? 0) + (change.omissions?.oversized ?? 0),
+        },
+        occurrences: new Map(),
+      }
+    }
     const entries = [...tree.entries()].sort(([a], [b]) => (a < b ? -1 : a === b ? 0 : 1))
-    const key = (path: string, hash: string) => hash + path.slice(path.lastIndexOf('.'))
+    const key = sourceKey
     const missing = new Set(entries.filter(([p, id]) => !this.parsed.has(key(p, id))).map(([, id]) => id))
     // Keep the current revision's results alive even if a concurrent seek evicts the cache.
     const parsed = new Map<string, Parsed>()
@@ -109,12 +210,32 @@ export class City {
         language: language(path)!,
         parcel: this.parcels.at(path, index),
       }
-      if (info.go) item.entry = !info.go.toolOnly && info.go.pkg === 'main' && info.go.functions.has('main')
+      if (info.go) item.entry = isGoEntry(info)
       else if (config?.entries.has(path)) item.entry = true
       if (!this.project.demo && this.project.scope) item.relative = path.slice(this.project.scope.length + 1)
       files.push(item)
     }
-    const { links, occurrences } = connect(files, parsed, config?.modules)
+    const { links, occurrences, business } = connect(files, parsed, config?.modules, config?.resolve)
+    // Index call sites once. Several handlers can call the same method.
+    const definitions = new Map(
+      links
+        .filter((l) => l.declarations?.length)
+        .map((l) => [l.from + '\0' + l.to, new Map(l.declarations!.map((d) => [d.name + '\0' + d.line, d]))]),
+    )
+    for (const [path, calls] of occurrences) {
+      const go = parsed.get(path)?.go
+      for (const site of calls) {
+        if (!site.targetLine) continue
+        const d = definitions.get(path + '\0' + site.target)?.get(site.name + '\0' + site.targetLine)
+        if (!d) continue
+        d.callLine ??= site.line
+        if (!go) continue
+        const source = ownerAt(go, site.line)
+        if (!source) continue
+        d.callers ??= []
+        if (d.callers.at(-1)?.[0] !== source) d.callers.push([source, site.line])
+      }
+    }
     const inbound = new Map<string, Set<string>>()
     for (const { from, to } of links) {
       if (!inbound.has(to)) inbound.set(to, new Set())
@@ -128,6 +249,7 @@ export class City {
         index,
         files,
         links,
+        business,
         edits,
         excludedGenerated: change.excludedGenerated ?? 0,
         skipped: (change.omissions?.binary ?? 0) + (change.omissions?.oversized ?? 0),
@@ -155,13 +277,24 @@ export class City {
     return events
   }
 
+  catalog(index: number, search: string, offset: number) {
+    const q = search.toLowerCase()
+    const files = [...this.timeline.at(index).keys()].filter((p) => p.toLowerCase().includes(q)).sort()
+    return { total: files.length, paths: files.slice(offset, offset + 150) }
+  }
+
   async source(index: number, path: string): Promise<DocumentContent> {
-    const data = await this.analyze(index)
-    const file = data.snapshot.files.find((f) => f.path === path)
-    if (!file) throw new UserError('该版本中没有这个文件。')
-    const content = (await this.project.blobs([file.hash])).get(file.hash)
+    const hash = this.timeline.at(index).get(path)
+    if (!hash) throw new UserError('该版本中没有这个文件。')
+    const content = (await this.project.blobs([hash])).get(hash)
     if (content === undefined) throw new UserError('无法读取该版本的文件。')
-    const info = this.parsed.get(file.hash + path.slice(path.lastIndexOf('.'))) ?? parseFile(path, content)
-    return { content, outline: info.outline, occurrences: data.occurrences.get(path) ?? [] }
+    const info = this.parsed.get(sourceKey(path, hash)) ?? parseFile(path, content)
+    const frame = await this.analyze(index)
+    return {
+      content,
+      outline: info.outline,
+      file: { path, hash, language: language(path)!, lines: info.lines },
+      occurrences: frame.occurrences.get(path) ?? [],
+    }
   }
 }
