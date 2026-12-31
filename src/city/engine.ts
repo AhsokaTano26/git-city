@@ -48,6 +48,7 @@ export class Engine {
   rig: CameraRig
   plan!: Plan
   private renderer: T.WebGLRenderer
+  private softwareRendering: boolean
   private world = new T.Scene()
   private day = { value: 0 }
   private sun = new T.DirectionalLight()
@@ -144,6 +145,12 @@ export class Engine {
       alpha: false,
       powerPreference: 'high-performance',
     })
+    // CPU rasterizers pay for every extra sample. Keep the same scene and
+    // CSS layout, but avoid supersampling it on machines without a GPU.
+    const gl = this.renderer.getContext()
+    const info = gl.getExtension('WEBGL_debug_renderer_info')
+    this.softwareRendering =
+      !!info && /SwiftShader|llvmpipe|softpipe/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
     this.renderer.setClearColor('#162c3e')
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = T.PCFSoftShadowMap
@@ -162,7 +169,7 @@ export class Engine {
     )
     this.lighting()
     this.sun.castShadow = true
-    this.sun.shadow.mapSize.setScalar(stage.clientWidth < 780 ? 1024 : 2048)
+    this.sun.shadow.mapSize.setScalar(this.softwareRendering || stage.clientWidth < 780 ? 1024 : 2048)
     this.sun.shadow.bias = -0.00032
     this.sun.shadow.normalBias = 0.032
     this.world.add(this.sun, this.sun.target)
@@ -200,7 +207,9 @@ export class Engine {
       height = this.stage.clientHeight
     if (!width || !height) return
     this.renderer.setPixelRatio(
-      Math.min(Math.max(window.devicePixelRatio || 1, 1.35), Math.sqrt(4560000 / width / height), 2),
+      this.softwareRendering
+        ? Math.min(1, Math.sqrt(1_000_000 / width / height))
+        : Math.min(Math.max(window.devicePixelRatio || 1, 1.35), Math.sqrt(4_560_000 / width / height), 2),
     )
     this.renderer.setSize(width, height, false)
     this.rig.resize(width, height)

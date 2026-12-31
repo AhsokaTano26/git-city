@@ -4,11 +4,13 @@ import { spawn, execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { test } from 'node:test'
 import { createInterface } from 'node:readline'
+import { test } from 'node:test'
+import type { TestContext } from 'node:test'
+import type { Page } from 'playwright-core'
 import { chromium } from 'playwright-core'
 
-test('live city, source navigation, time travel and touch controls', { timeout: 180_000 }, async (t) => {
+async function start(t: TestContext) {
   const server = spawn(process.execPath, ['server/index.ts'], {
     env: { ...process.env, PORT: '0' },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -31,16 +33,90 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
     args: ['--enable-unsafe-swiftshader'],
   })
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 1360, height: 830 }, locale: 'zh-CN' })
-  page.setDefaultTimeout(12_000)
+
+  const started = performance.now()
+  const stage = (label: string) =>
+    console.info(`[${((performance.now() - started) / 1000).toFixed(1)}s] ${label}`)
   const errors: string[] = []
-  page.on('pageerror', (e) => errors.push(e.message))
-  page.on('console', (m) => {
-    if (['error', 'warning'].includes(m.type())) errors.push(m.text())
-  })
+  let driverNotices = 0
+  const monitor = (page: Page) => {
+    page.setDefaultTimeout(process.env.CI ? 35_000 : 15_000)
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (m) => {
+      // SwiftShader emits this exact compositor diagnostic even for a blank
+      // WebGL2 canvas cleared with gl.clear(). Check the driver before accepting it.
+      if (
+        m.type() === 'warning' &&
+        /^\[\.WebGL-0x[\da-f]+\]GL Driver Message \(OpenGL, Performance, GL_CLOSE_PATH_NV, High\): GPU stall due to ReadPixels(?: \(this message will no longer repeat\))?$/.test(
+          m.text(),
+        )
+      ) {
+        driverNotices++
+        return
+      }
+      if (['error', 'warning'].includes(m.type())) errors.push(m.text())
+    })
+  }
+  const checkPage = async (page: Page) => {
+    assert.equal(await page.locator('vite-error-overlay, .toast, .card-message').count(), 0)
+    if (driverNotices) {
+      const software = await page.locator('#city').evaluate((canvas) => {
+        const gl = (canvas as HTMLCanvasElement).getContext('webgl2')
+        const info = gl?.getExtension('WEBGL_debug_renderer_info')
+        return !!gl && !!info && /SwiftShader/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
+      })
+      assert.ok(software, 'Unexpected readback stalls on a hardware renderer')
+      const pixels = await page.locator('#city').evaluate((element) => {
+        const canvas = element as HTMLCanvasElement
+        return canvas.width * canvas.height
+      })
+      assert.ok(pixels > 0 && pixels <= 1_000_000, 'software rendering stays inside the pixel budget')
+      stage(`SwiftShader reported ${driverNotices} compositor readback notices`)
+    }
+    assert.deepEqual(errors, [])
+  }
+  return { browser, url, stage, checkPage, monitor }
+}
+
+function repository(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'git-city-civic-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const git = (...args: string[]) =>
+    execFileSync('git', [
+      '-C',
+      dir,
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'commit.gpgsign=false',
+      '-c',
+      'user.name=City Test',
+      '-c',
+      'user.email=test@example.invalid',
+      ...args,
+    ])
+  git('init', '-q', '-b', 'main')
+  const write = (path: string, content: string) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), content)
+  }
+
+  return { dir, git, write }
+}
+
+// The hosted Linux runner renders WebGL in software. Keep per-action timeouts
+// and separate test budgets so slow frames cannot mask a failed interaction.
+const desktop = { timeout: process.env.CI ? 360_000 : 180_000 }
+const touch = { timeout: process.env.CI ? 240_000 : 120_000 }
+
+test('desktop city, source navigation and history', desktop, async (t) => {
+  const { browser, url, stage, monitor, checkPage } = await start(t)
+  const page = await browser.newPage({ viewport: { width: 1360, height: 830 }, locale: 'zh-CN' })
+  monitor(page)
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   const wait = (selector: string, text: string) =>
     page.locator(selector).filter({ hasText: text }).first().waitFor()
+  stage('Loading Chart.js and testing map layers')
   await page.goto(url)
   assert.equal(await page.title(), 'Git 城市')
   await wait('.totals', '89 建筑')
@@ -63,6 +139,7 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   await xray.click()
   await button('图层').click()
 
+  stage('Walking to the front door')
   // Walk through a physical door, search inside, dismiss search, leave the same building.
   await button('漫游').click()
   await page.locator('.walk-hint button').waitFor()
@@ -86,6 +163,7 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   await page.keyboard.press('Escape')
   await button('退出漫游').click()
 
+  stage('Keyboard search and live window')
   // A click restores focus to the search button on close. Enter must not reopen it.
   await button('搜索文件').click()
   const query = page.getByPlaceholder('输入文件名或目录路径')
@@ -141,6 +219,7 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   await page.locator('.code-area').evaluate((el) => (el.scrollTop = 0))
   await wait('.elevator strong', '01F')
   assert.ok(await button('下一层').isDisabled())
+  stage('Navigating calls and file history')
   await button('调用').click()
   await page
     .getByRole('dialog')
@@ -164,6 +243,7 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   await button('离开建筑').click()
   await wait('.sha', sha)
 
+  stage('Restoring a demolished file and switching branches')
   await button('从头巡览').click()
   await wait('.totals', '1 建筑')
   await button('暂停').click()
@@ -191,29 +271,10 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   await button('2.9').click()
   await wait('.totals', '55 建筑')
   await wait('.count', '482 / 482')
+  stage('Testing Go services and generated files')
   // No private repository is needed to exercise zoning, generated-code
   // filtering, street navigation and a real Git version change together.
-  const dir = mkdtempSync(join(tmpdir(), 'git-city-civic-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const git = (...args: string[]) =>
-    execFileSync('git', [
-      '-C',
-      dir,
-      '-c',
-      'core.hooksPath=/dev/null',
-      '-c',
-      'commit.gpgsign=false',
-      '-c',
-      'user.name=City Test',
-      '-c',
-      'user.email=test@example.invalid',
-      ...args,
-    ])
-  git('init', '-q', '-b', 'main')
-  const write = (path: string, content: string) => {
-    mkdirSync(dirname(join(dir, path)), { recursive: true })
-    writeFileSync(join(dir, path), content)
-  }
+  const { dir, git, write } = repository(t)
   write('cmd/app/main.go', 'package main\nfunc main() {}\n')
   write('go.mod', 'module town\n')
   write('cmd/app/wire_gen.go', 'package main\n')
@@ -266,6 +327,7 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   assert.equal(await page.locator('.guide-dialog .options button').count(), 1)
   await button('关闭').click()
 
+  stage('Testing scoped services and interfaces')
   // An unrelated scoped service and an IDL file remain usable outside the demo profile.
   write('shop/app/checkout/server.go', 'package checkout\nfunc Pay(){}\n')
   write('shop/idl/user.thrift', 'struct User {}\n')
@@ -301,8 +363,13 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   await wait('.help-dialog', '跳过 1 个二进制文件')
   await wait('.help-dialog', '通用城市')
   await button('关闭').click()
-  await page.close()
+  await checkPage(page)
+  stage('Desktop workflows complete')
+})
 
+test('touch controls, small screens and large-map zoom', touch, async (t) => {
+  const { browser, url, stage, monitor, checkPage } = await start(t)
+  const { dir, git, write } = repository(t)
   const mobile = await browser.newPage({
     viewport: { width: 390, height: 844 },
     hasTouch: true,
@@ -310,7 +377,8 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
     reducedMotion: 'reduce',
     locale: 'zh-CN',
   })
-  mobile.on('pageerror', (e) => errors.push(e.message))
+  monitor(mobile)
+  stage('Loading the touch view')
   await mobile.goto(url)
   await mobile.locator('.district-pin:not([hidden])').first().waitFor()
   const tap = (name: string) => mobile.getByRole('button', { name, exact: true }).tap()
@@ -329,6 +397,7 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   await tap('从头巡览')
   await tap('暂停')
   assert.equal(await mobile.locator('.toast').count(), 0)
+  stage('Testing small portrait and landscape controls')
   await mobile.setViewportSize({ width: 320, height: 568 })
   await mobile.locator('.subject').tap()
   await mobile.locator('.change-heading').waitFor()
@@ -339,6 +408,7 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
   assert.ok(fits, 'speed choices fit in landscape')
   await tap('2×')
   await mobile.setViewportSize({ width: 390, height: 844 })
+  stage('Testing 4,000 buildings at six zoom levels')
   // Index one shared blob under 3,999 paths without creating thousands of worktree files.
   write('large/main.ts', 'export function main(){}\n')
   git('add', 'large')
@@ -365,8 +435,10 @@ test('live city, source navigation, time travel and touch controls', { timeout: 
     )
     assert.ok(await hall.isVisible(), 'the city stays on screen at every zoom')
   }
+  stage('Resetting and opening city hall')
   await tap('重置视角')
   await hall.tap()
   await mobile.locator('.inspector h2').filter({ hasText: 'main.ts' }).waitFor()
-  assert.deepEqual(errors, [])
+  await checkPage(mobile)
+  stage('Touch workflows complete')
 })
