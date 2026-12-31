@@ -258,18 +258,40 @@ test('scoped analysis reads committed manifests at each revision, including ance
   write('b.ts', 'console.log(2)')
   save('site.local/db', 'a.ts')
   save('moved.local/pkg', 'b.ts')
-  write('package.json', '{}')
   writeFileSync(join(root, 'go.mod'), 'module site.local/db\n')
+  git('add', 'go.mod')
+  git('commit', '-qm', 'restore module without changing a scoped file')
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ bin: 'services/shop/a.ts' }))
+  git('add', 'package.json')
+  git('commit', '-qm', 'declare entry at the repository root')
+  writeFileSync(join(root, 'go.mod'), 'module not-committed.local\n')
+  write('package.json', '{}')
   const city = await City.open(await localProject(root, area))
-  for (const i of [1, 0, 1]) {
+  assert.equal(city.revision.commits.length, 4)
+  assert.equal(city.revision.commits.at(-1)?.added, 0)
+  await assert.rejects(City.open(await localProject(root, 'missing')))
+  for (const i of [1, 0, 3, 2, 1]) {
     const f = await city.frame(i)
     assert.deepEqual(
       f.files.filter((x) => x.entry).map((x) => x.relative),
-      [i ? 'b.ts' : 'a.ts', 'launch.go'],
+      i === 3 ? ['a.ts', 'b.ts', 'launch.go'] : [i ? 'b.ts' : 'a.ts', 'launch.go'],
     )
-    assert.equal(f.links.length, i ? 0 : 2)
+    assert.equal(f.links.length, i === 1 ? 0 : 2)
     assert.equal(f.files.length, 4)
+    if (i >= 2) assert.deepEqual(f.edits, [])
   }
+})
+
+test('reading a temporarily unavailable blob can be retried within the same city', async () => {
+  const demo = await demoProject()
+  let reads = 0
+  const city = await City.open({
+    ...demo,
+    blobs: async (ids) => (++reads === 1 ? new Map() : demo.blobs(ids)),
+  })
+  await assert.rejects(city.frame(0), /缺少源码对象/)
+  assert.equal((await city.frame(0)).files[0].path, 'Chart.js')
+  assert.equal(reads, 2)
 })
 
 test('only readable source lifetimes produce changes, histories and demolition links', async (t) => {

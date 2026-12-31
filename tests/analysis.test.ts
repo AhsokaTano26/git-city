@@ -314,3 +314,29 @@ test('an imported Python submodule uses its own symbols and skips docstrings', (
     { target: 'app/jobs/common.py', name: 'work', line: 3 },
   ])
 })
+
+test('namespace members named call and apply stay distinct from invoking a function indirectly', () => {
+  const { occurrences } = graph({
+    'rpc.ts': 'export function call(){}\nexport function apply(){}\nexport default function dispatch(){}',
+    'use.ts': [
+      'import * as rpc from "./rpc"',
+      'import run from "./rpc"',
+      'rpc.call()',
+      'rpc.apply()',
+      'run.call(null)',
+      'run.apply(null, [])',
+      'run.bind(null)()',
+      'run.bind(null)',
+    ].join('\n'),
+  })
+  assert.deepEqual(
+    occurrences.get('use.ts')!.map((x) => [x.line, x.name]),
+    [
+      [3, 'call'],
+      [4, 'apply'],
+      [5, 'dispatch'],
+      [6, 'dispatch'],
+      [7, 'dispatch'],
+    ],
+  )
+})

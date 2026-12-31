@@ -8,6 +8,10 @@ export interface Manifests {
   entries: Set<string>
 }
 
+export function manifestFor(path: string) {
+  return path.endsWith('.go') ? 'go.mod' : /\.[cm]?[jt]sx?$/.test(path) ? 'package.json' : null
+}
+
 function packageEntries(raw: string) {
   const names: string[] = []
   try {
@@ -35,7 +39,7 @@ export function manifestReader(root: string, git: typeof runGit, readBlobs: type
       entries = new Set<string>()
     const wanted = new Set<string>()
     for (const path of paths) {
-      const type = path.endsWith('.go') ? 'go.mod' : /\.[cm]?[jt]sx?$/.test(path) ? 'package.json' : null
+      const type = manifestFor(path)
       if (!type || /[\r\n]/.test(path)) continue
       for (let dir = folder(path); ; dir = folder(dir)) {
         const name = posix.join(dir, type)

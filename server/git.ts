@@ -5,7 +5,7 @@ import { basename, isAbsolute } from 'node:path'
 import type { Commit, Snapshot } from '../shared/model.ts'
 import { inScope, language } from './languages.ts'
 import { generatedContent, generatedPath } from './generated.ts'
-import { manifestReader } from './manifests.ts'
+import { manifestFor, manifestReader } from './manifests.ts'
 
 export interface Change {
   meta: Commit
@@ -91,6 +91,17 @@ export async function readHistory(
   known: Classification = new Map(),
 ): Promise<Change[]> {
   if (!oid.test(head)) throw new UserError('分支指向无效。')
+  // Parent manifests can change a scoped city's entrance or imports without
+  // touching the files themselves. Keep them out of building statistics.
+  const paths: string[] = []
+  if (scope) {
+    paths.push(scope + '/')
+    let prefix = ''
+    for (const dir of scope.split('/')) {
+      paths.push(prefix + 'go.mod', prefix + 'package.json')
+      prefix += dir + '/'
+    }
+  }
   const raw = await git(dir, [
     'log',
     '--first-parent',
@@ -105,11 +116,12 @@ export async function readHistory(
     '-z',
     head,
     '--',
-    ...(scope ? [':(literal)' + scope + '/'] : []),
+    ...paths.map((path) => ':(literal)' + path),
   ])
   const history: Change[] = []
   const unsupported = new Map<Change, number>()
   const unchecked = new Set<string>()
+  const scoped = new Map<Change, { direct: boolean; go: boolean; script: boolean }>()
   let offset = 0
   const next = () => {
     const end = raw.indexOf(0, offset)
@@ -133,10 +145,17 @@ export async function readHistory(
       history.push({ meta, updates: [] })
     } else if (token[0] === ':') {
       const path = next()
+      const change = history[history.length - 1]
+      if (scope) {
+        if (!scoped.has(change)) scoped.set(change, { direct: false, go: false, script: false })
+        const touched = scoped.get(change)!
+        if (path.startsWith(scope + '/')) touched.direct = true
+        else if (path.endsWith('go.mod')) touched.go = true
+        else if (path.endsWith('package.json')) touched.script = true
+      }
       if (!inScope(path, scope)) continue
       const [oldMode, newMode, , hash] = token.slice(1).split(' ')
       if (!regular(oldMode) && !regular(newMode)) continue
-      const change = history[history.length - 1]
       if (!language(path)) {
         const delta = Number(regular(newMode)) - Number(regular(oldMode))
         if (delta) unsupported.set(change, (unsupported.get(change) ?? 0) + delta)
@@ -151,7 +170,24 @@ export async function readHistory(
   for await (const { id, bytes } of sourceBlobs(dir, [...unchecked], 'headers', known)) {
     known.set(id, generatedContent(bytes.toString('utf8', 0, 8192)) ? 'generated' : 'visible')
   }
-  return visibleHistory(history.reverse(), known, unsupported)
+  const changes = visibleHistory(history.reverse(), known, unsupported)
+  if (!scope) return changes
+  const sources = { 'go.mod': new Set<string>(), 'package.json': new Set<string>() }
+  return changes.filter((change) => {
+    const touched = scoped.get(change)
+    if (!touched) return false
+    if (!touched.direct)
+      return (
+        (touched.go && sources['go.mod'].size > 0) || (touched.script && sources['package.json'].size > 0)
+      )
+    for (const [path, id] of change.updates) {
+      const name = manifestFor(path)
+      if (!name) continue
+      if (id) sources[name].add(path)
+      else sources[name].delete(path)
+    }
+    return true
+  })
 }
 
 // Replay the *visible* tree before building checkpoints and commit statistics.

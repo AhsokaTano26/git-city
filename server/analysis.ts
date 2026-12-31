@@ -61,6 +61,14 @@ function parseScript(path: string, source: string, out: Parsed) {
       ? ts.ScriptKind.TSX
       : ts.ScriptKind.TS
   const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
+  // Namespace exports may themselves be named call, apply or bind. Look at
+  // all import declarations first, since they can also follow their uses.
+  const namespaces = new Set<string>()
+  for (const statement of tree.statements) {
+    if (!ts.isImportDeclaration(statement)) continue
+    const group = statement.importClause?.namedBindings
+    if (group && ts.isNamespaceImport(group)) namespaces.add(group.name.text)
+  }
   const line = (n: ts.Node) => tree.getLineAndCharacterOfPosition(n.getStart(tree)).line + 1
   const add = (name: string, node: ts.Node, kind: OutlineItem['kind'] = 'function') => {
     if (name && name.length < 160) out.outline.push({ name, line: line(node), kind })
@@ -257,9 +265,10 @@ function parseScript(path: string, source: string, out: Parsed) {
       ) {
         const fn = callee.name.text
         const invoked =
-          fn === 'call' ||
-          fn === 'apply' ||
-          (fn === 'bind' && ts.isCallExpression(node.parent) && node.parent.expression === node)
+          !namespaces.has(callee.expression.text) &&
+          (fn === 'call' ||
+            fn === 'apply' ||
+            (fn === 'bind' && ts.isCallExpression(node.parent) && node.parent.expression === node))
         out.calls.push(
           invoked
             ? { name: callee.expression.text, receiver: '', line: line(node) }

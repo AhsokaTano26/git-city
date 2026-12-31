@@ -19,7 +19,7 @@ export class City {
   timeline: Timeline
   revision: Revision
   project: Project
-  private parsed = new Map<string, Parsed | null>()
+  private parsed = new Map<string, Parsed>()
   private recent = new Map<number, Analyzed>()
   private pending = new Map<number, Promise<Analyzed>>()
 
@@ -88,21 +88,20 @@ export class City {
       this.project.manifests?.(change.meta.id, [...tree.keys()]),
     ])
     const files: SourceFile[] = []
-    const fresh = new Map<string, Parsed | null>()
+    const fresh = new Map<string, Parsed>()
     for (const [path, hash] of entries) {
       if (missing.has(hash)) {
         const id = key(path, hash)
         if (!fresh.has(id)) {
           const content = contents.get(hash)
-          const info = content === undefined ? null : parseFile(path, content)
+          if (content === undefined) throw new UserError('该提交缺少源码对象，无法完整显示。')
+          const info = parseFile(path, content)
           fresh.set(id, info)
           boundedSet(this.parsed, id, info, 5000)
         }
-        const info = fresh.get(id)
-        if (info) parsed.set(path, info)
+        parsed.set(path, fresh.get(id)!)
       }
-      const info = parsed.get(path)
-      if (!info) throw new UserError('该提交缺少源码对象，无法完整显示。')
+      const info = parsed.get(path)!
       const item: SourceFile = {
         path,
         hash,
