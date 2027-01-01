@@ -33,6 +33,7 @@ export interface SourceFile {
   path: string
   hash: string
   language: string
+  analysis?: 'syntax' | 'rules' | 'text'
   lines: number
   /** Confirmed (or explicitly ruled out) by a package manifest or the syntax tree. */
   entry?: boolean
@@ -100,7 +101,14 @@ export interface DocumentContent {
   file?: SourceFile
   content: string
   outline: OutlineItem[]
-  occurrences: { target: string; name: string; line: number; targetLine?: number; receiver?: string }[]
+  occurrences: {
+    target: string
+    name: string
+    line: number
+    targetLine?: number
+    receiver?: string
+    owner?: number
+  }[]
 }
 
 export interface BusinessLink {

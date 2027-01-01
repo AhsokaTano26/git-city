@@ -134,7 +134,7 @@ test('desktop city, source navigation and history', desktop, async (t) => {
   assert.equal(await daylight.getAttribute('aria-checked'), 'true')
   await daylight.click()
   for (const [label, count] of [
-    ['函数调用道路', '156'],
+    ['函数调用道路', '157'],
     ['模块依赖地铁', '289'],
   ]) {
     assert.equal(await page.getByRole('switch', { name: label }).locator('small').innerText(), count)
@@ -733,6 +733,77 @@ test(
     await page.locator('.needle.pending').waitFor({ state: 'hidden' })
     await btn('关闭城市分析').click()
     await wait('.totals', '5 建筑')
+    await checkPage(page)
+  },
+)
+
+test(
+  'language filter, lazy highlighting and two-way source navigation in a mixed city',
+  desktop,
+  async (t) => {
+    const { dir, write, git } = repository(t)
+    write('lib/main.dart', "import 'api.dart' as api;\nvoid main() {\n  api.send();\n}\n")
+    write('lib/api.dart', '// utility\nvoid send() {\n  print("sent");\n}\n')
+    write('lib/api.g.dart', 'void send() {}\n')
+    write('tools/api.py', 'def send(): pass\n')
+    write('tools/entry.py', 'from .api import send\nsend()\n')
+    write('Main.vb', 'Module Sample\n  Public Sub Render()\n  End Sub\nEnd Module')
+    git('add', '-A')
+    git('commit', '-qm', 'sources')
+    const { browser, url, stage, monitor, checkPage } = await start(t)
+    const page = await browser.newPage({
+      viewport: { width: 1300, height: 820 },
+      locale: 'zh-CN',
+      reducedMotion: 'reduce',
+    })
+    monitor(page)
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const match = (selector: string, text: string) =>
+      page.locator(selector).filter({ hasText: text }).first().waitFor()
+    stage('Selecting Dart and following a cross-file call')
+    await page.goto(url)
+    assert.equal(page.url(), url)
+    assert.equal(await page.title(), 'Git 城市')
+    await match('.totals', '89 建筑')
+    await button('打开仓库').click()
+    await page.locator('#git-path').fill(dir)
+    await button('生成城市').click()
+    await match('.totals', '5 建筑')
+    await button('搜索文件').click()
+    const filter = page.getByLabel('按编程语言筛选')
+    await filter.selectOption('Dart')
+    assert.equal(await filter.locator('option:checked').textContent(), 'Dart · 2')
+    const choices = page.locator('.search-dialog .options button')
+    assert.equal(await choices.count(), 2)
+    await choices.filter({ hasText: 'main.dart' }).click()
+    await match('.inspector h2', 'main.dart')
+    await button('进入建筑').click()
+    await match('.reader footer', '语法树')
+    await match('.reader .source-line .hljs-keyword', 'import')
+    await button('调用').click()
+    await page.locator('.reader aside .options button').filter({ hasText: 'api.dart' }).first().click()
+    await match('.reader h1', 'api.dart')
+    await match('.reader .source-line.marked[data-line="2"]', 'void send')
+    await button('调用').click()
+    await page.locator('.reader aside .options button').filter({ hasText: 'main.dart' }).first().click()
+    await match('.reader .source-line.marked[data-line="3"]', 'api.send')
+    await button('离开建筑').click()
+    await button('关闭详情').click()
+    stage('Checking the filter and the longest label at phone width')
+    await page.setViewportSize({ width: 360, height: 780 })
+    await button('搜索文件').click()
+    await filter.selectOption('Visual Basic .NET')
+    assert.ok(await filter.evaluate((el) => el.clientWidth > 175), 'space for the complete language name')
+    assert.equal(await choices.count(), 1)
+    await page.getByLabel('文件名或目录路径').fill('Other')
+    await match('.search-dialog', '没有匹配')
+    await page.getByLabel('文件名或目录路径').fill('Main')
+    await choices.first().click()
+    await match('.inspector h2', 'Main.vb')
+    await button('进入建筑').click()
+    await match('.reader footer', '规则')
+    await match('.reader .source-line .hljs-keyword', 'Module')
+    assert.ok(await page.locator('.reader footer').evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
     await checkPage(page)
   },
 )

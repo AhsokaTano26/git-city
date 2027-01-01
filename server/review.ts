@@ -1,5 +1,6 @@
 import { diffLines } from 'diff'
 import { City } from './city.ts'
+import { document } from './notebooks.ts'
 import { UserError, type Contribution } from './git.ts'
 import type { Comparison, Delta, Endpoint, FileDiff, Insights, Period } from '../shared/review.ts'
 import type { Snapshot, Commit } from '../shared/model.ts'
@@ -213,8 +214,8 @@ export class Review {
     const ids = [...new Set([before, after].filter((id): id is string => !!id))]
     const data = await this.root.project.blobs(ids)
     if (ids.some((id) => !data.has(id))) throw new UserError('文件内容缺失。')
-    const old = before ? data.get(before)! : '',
-      next = after ? data.get(after)! : ''
+    const old = before ? document(oldPath ?? path, data.get(before)!).text : '',
+      next = after ? document(path, data.get(after)!).text : ''
     // Keep worst-case work bounded for very different, machine-sized sources.
     // Always return the complete two versions if the exact edit path is costly.
     const parts = diffLines(old, next, { timeout: 220, maxEditLength: 5000 })

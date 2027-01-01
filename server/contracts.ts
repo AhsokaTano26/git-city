@@ -1,4 +1,5 @@
 import { ownerAt } from './go.ts'
+import { connectTypedRpc } from './parsers/rpc.ts'
 import type { Parsed } from './analysis.ts'
 import type { BusinessLink, SourceFile } from '../shared/model.ts'
 import { base, folder } from '../shared/model.ts'
@@ -133,6 +134,7 @@ export function connectContracts(files: SourceFile[], parsed: Map<string, Parsed
     seen.add(key)
     links.push({ ...link, inferred: true })
   }
+  connectTypedRpc(files, parsed, add)
   for (const file of files) {
     if (file.language !== 'Go' || isTest(file.path)) continue
     const path = file.path,

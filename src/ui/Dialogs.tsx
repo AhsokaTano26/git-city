@@ -181,6 +181,12 @@ export function SearchDialog({
   const [current, setCurrent] = useState(0)
   const results = useRef<HTMLDivElement>(null)
   const guide = directory(frame.files, frame.theme)
+  const [language, filterLanguage] = useState('')
+  const languages = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const f of frame.files) counts.set(f.language, (counts.get(f.language) ?? 0) + 1)
+    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  }, [frame.files])
   const list = useMemo(() => {
     const q = query.trim().toLowerCase()
     const order = new Map(guide.places.map(({ path }, i) => [path, i]))
@@ -188,7 +194,10 @@ export function SearchDialog({
       .filter(
         (f) =>
           (!landmarks || order.has(f.path)) &&
-          (f.path.toLowerCase().includes(q) || guide.byPath.get(f.path)?.name.includes(q)),
+          (!language || f.language === language) &&
+          (f.path.toLowerCase().includes(q) ||
+            f.language.toLowerCase() === q ||
+            guide.byPath.get(f.path)?.name.includes(q)),
       )
       .sort(
         (a, b) =>
@@ -198,10 +207,10 @@ export function SearchDialog({
           (q ? a.path.localeCompare(b.path) : b.lines - a.lines),
       )
       .slice(0, 150)
-  }, [query, frame, guide, landmarks])
+  }, [query, frame, guide, landmarks, language])
   useEffect(() => {
     results.current?.children[current]?.scrollIntoView({ block: 'nearest' })
-  }, [current, query])
+  }, [current, query, language])
   return (
     <Dialog
       title={landmarks ? '城市地标' : '搜索文件'}
@@ -231,6 +240,23 @@ export function SearchDialog({
             }
           }}
         />
+        {!landmarks && languages.length > 1 && (
+          <select
+            aria-label="按编程语言筛选"
+            value={language}
+            onChange={(e) => {
+              filterLanguage(e.target.value)
+              setCurrent(0)
+            }}
+          >
+            <option value="">全部语言</option>
+            {languages.map(([name, count]) => (
+              <option key={name} value={name}>
+                {name} · {count}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
       <div className="options scroll" ref={results}>
         {list.map((f, i) => {
@@ -249,6 +275,7 @@ export function SearchDialog({
                   {use.landmark
                     ? f.path
                     : folder(f.path) + (use.purpose === 'office' ? '' : ' · ' + use.name)}
+                  {!landmarks && !language && languages.length > 1 && ' · ' + f.language}
                 </small>
               </span>
               <small>{f.lines.toLocaleString()} 行</small>
@@ -466,7 +493,7 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
         </p>
         <p>
           Go
-          地铁按来源文件和导入包合并，每个包选择一个文件作为站点。调用道路连接到函数声明所在的文件。按目录或语法特征匹配的关系会标为「推测」。
+          搜索文件时可按编程语言筛选。阅读器底栏显示解析方式。「语法树」按语法结构识别符号，「规则」匹配常见写法，「文本」保留阅读和版本比较。调用道路尽量连到实现，地铁表示文件或包依赖。标有「推测」的路线请结合源码确认。
         </p>
         <h3>版本对比</h3>
         <p>

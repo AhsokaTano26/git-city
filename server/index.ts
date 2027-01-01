@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { api } from './api.ts'
@@ -23,7 +23,23 @@ const mime: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
 }
-if (!dev && !existsSync(join(dist, 'index.html'))) await (await import('vite')).build({ root })
+function needsClientBuild() {
+  const built = statSync(join(dist, 'index.html'), { throwIfNoEntry: false })?.mtimeMs
+  if (!built) return true
+  // Reuse the client across launches, including offline use. An upgrade must
+  // not serve a stale reader against the new server's language metadata.
+  const newer = (path: string) =>
+    (statSync(join(root, path), { throwIfNoEntry: false })?.mtimeMs ?? 0) > built
+  return (
+    ['package-lock.json', 'index.html', 'vite.config.ts'].some(newer) ||
+    ['src', 'shared', 'public'].some((directory) =>
+      readdirSync(join(root, directory), { recursive: true, encoding: 'utf8' }).some((path) =>
+        newer(join(directory, path)),
+      ),
+    )
+  )
+}
+if (!dev && needsClientBuild()) await (await import('vite')).build({ root })
 const server = createServer(async (req, res) => {
   const bound = req.socket.localPort
   if (![`127.0.0.1:${bound}`, `localhost:${bound}`].includes(req.headers.host ?? '')) {

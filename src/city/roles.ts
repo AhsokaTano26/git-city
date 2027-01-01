@@ -64,7 +64,7 @@ export function directory(files: SourceFile[], selection: Theme = 'auto'): Direc
     best = Infinity
   for (const file of files) {
     const { path, relative = path } = file
-    const { area, service } = neighborhood(path, relative)
+    const { area, service } = neighborhood(path, relative, file.entry)
     const role = purpose(relative, file.entry)
     byPath.set(path, { area, purpose: role, name: buildings[role] })
     const rank = entryRank(relative, file.entry)

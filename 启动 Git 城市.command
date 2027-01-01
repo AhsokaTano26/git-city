@@ -8,7 +8,19 @@ if ! command -v npm >/dev/null || ! node -e 'let [m,n]=process.versions.node.spl
   read -r "?按回车退出"
   exit 1
 fi
-if [[ ! -d node_modules || ! -f node_modules/diff/package.json ]]; then
+# A previous release can have node_modules but lack one of this version's parsers.
+if ! node -e '
+  const fs = require("node:fs")
+  const lock = require("./package-lock.json").packages
+  const root = lock[""]
+  const packages = Object.keys({...root.dependencies, ...root.devDependencies})
+  const ok = packages.every(name => {
+    const dir = "node_modules/" + name
+    const file = dir + "/package.json"
+    return fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).version === lock[dir].version
+  })
+  process.exitCode = ok ? 0 : 1
+'; then
   echo "正在安装本版依赖…"
   npm ci --no-audit --no-fund
 fi

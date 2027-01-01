@@ -64,13 +64,19 @@ Click **对比** to see the seven missing buildings outlined in red. Select `Cha
 Directories form neighborhoods. Each source file gets a building whose height reflects its line count. Roads trace calls between files, and subway lines trace module dependencies. Switch branches in the same session and each path keeps its address.
 
 - **Replay history** with **从头巡览** or step through commits using `←` and `→`.
-- **Find a file** with `⌘ K` or `Ctrl K`. Press Enter to locate it, then click **进入建筑** to read it.
+- **Find a file** with `⌘ K` or `Ctrl K`. Filter by language, then search by name or path. Press Enter to locate the building and click **进入建筑** to read the code.
 - **Find the entry point** by looking for the gold City Hall (**市政厅**). In a Go project it might be `cmd/app/main.go`.
 - **Trace a call** through **分析 → 业务路线 → 两点寻路**. Follow links between calls, RPCs, and interface declarations.
 - **Find hotspots** under **分析 → 城市健康**. See which files changed most often, who changed them, and when they first appeared.
 - **Compare branches** in **对比** by picking a branch and a commit for each side. In a local repository, you can also explore the commits brought in by a merge.
 
-Git City filters [generated files](server/generated.ts) by default and uses syntax trees for Go, JavaScript, and TypeScript. Static relationships may differ from runtime behavior. See the [recognized file types](server/languages.ts) and [analysis limits (中文)](docs/guide.md#解析范围).
+## Language support
+
+A Python service, a Rust CLI, and a TypeScript frontend can share a city. Follow a call to its definition or jump back to the caller. For C and C++, subway lines lead to headers and roads lead to function bodies when there is a unique match.
+
+Git City recognizes [78 languages and file formats](server/languages.ts). It uses syntax trees for 44 and language-specific rules for 32. Jupyter notebooks use the kernel language for code cells. Ziggy files support reading and comparison. Analysis runs locally without installing the target language's compiler. Generated files are hidden by default.
+
+The reader shows how each file was analyzed. Dynamic dispatch, macros and runtime imports can leave gaps in the map. [Coverage and limits (中文)](docs/guide.md#语言和调用关系) · [Generated file filters](server/generated.ts)
 
 ## Development and license
 

@@ -1,9 +1,11 @@
 // Check repository-relative paths even when the user opened an output directory directly.
 // Names such as ent, schema, mock, generate.go and codegen are also used for handwritten inputs.
-const outputDirectory = /(?:^|\/)(?:kitex_gen|__generated__|generated)\//i
+const outputDirectory =
+  /(?:^|\/)(?:kitex_gen|__generated__|generated|generated-sources|generated-test-sources|\.generated)\//i
 const outputFile =
-  /\.(?:generated|gen)\.[^./]+$|(?:^|\/)(?:wire|router)_gen\.go$|\.g\.(?:dart|cs)$|\.freezed\.dart$/i
-const protobuf = /\.pb(?:\.[\w-]+)?\.(?:go|cc|h)$|_pb2(?:_grpc)?\.pyi?$/i
+  /\.(?:generated|gen)\.[^./]+$|(?:^|\/)(?:wire|router)_gen\.go$|\.(?:g(?:\.i)?|designer)\.(?:cs|vb|fs)$|\.(?:g|freezed|gr|mocks)\.dart$|(?:^|\/)obj\/(?:Debug|Release)\/.*\.(?:cs|vb|fs)$|(?:^|\/)GeneratedPluginRegistrant\.(?:java|kt|swift|h|m)$|(?:^|\/)generated_plugin_registrant\.(?:h|cc|dart)$|(?:^|\/)(?:gradlew(?:\.bat)?|mvnw(?:\.cmd)?)$/i
+const protobuf =
+  /\.pb(?:\.[\w-]+)?\.(?:go|cc|h|swift|dart|ts|js|rb|php)$|\.pb(?:grpc|json|enum|server)\.dart$|_pb2(?:_grpc)?\.pyi?$|_(?:grpc_)?pb\.(?:js|ts|rb)$/i
 
 export function generatedPath(path: string) {
   return outputDirectory.test(path) || outputFile.test(path) || protobuf.test(path)
@@ -23,6 +25,9 @@ function generatedNotice(text: string) {
 }
 
 export function generatedContent(prefix: string) {
+  // Raw terminal-rendered snapshots often retain the source extension. Literal
+  // backslashes in a program or a single color escape are not enough.
+  if (/^\s*\x1b\[[\d;]*m/.test(prefix) && /\x1b\[(?:0;?)?m/.test(prefix)) return true
   // Hertz emits editable handlers and middleware too. Retain their business
   // logic unless the header says DO NOT EDIT or this is the stock ping stub.
   if (
@@ -50,7 +55,7 @@ export function generatedContent(prefix: string) {
       }
       text = text.replace(/^\*+/, '').trim()
     } else {
-      const comment = /^(?:\/\/+|#+|--+|;+)\s*(.*)$/.exec(text)
+      const comment = /^(?:\/\/+|#+|--+|;+|%+|!+|'+)\s*(.*)$/.exec(text)
       if (!comment) break
       text = comment[1]
     }

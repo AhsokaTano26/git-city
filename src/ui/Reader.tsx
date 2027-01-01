@@ -16,9 +16,7 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import hljs from 'highlight.js/lib/common'
-import thrift from 'highlight.js/lib/languages/thrift'
-import protobuf from 'highlight.js/lib/languages/protobuf'
+import { syntax } from './syntax.ts'
 import type { DocumentContent, SourceFile } from '../../shared/model.ts'
 import { base, folder } from '../../shared/model.ts'
 import { date, post } from '../client.ts'
@@ -35,39 +33,11 @@ import { groundHeight } from '../city/layout.ts'
 import type { Engine } from '../city/engine.ts'
 import './reader.css'
 
-hljs.registerLanguage('thrift', thrift)
-hljs.registerLanguage('protobuf', protobuf)
-
-const names: Record<string, string> = {
-  'C++': 'cpp',
-  'C#': 'csharp',
-  Vue: 'xml',
-  Svelte: 'xml',
-  HTML: 'xml',
-  Shell: 'bash',
-  'Objective-C': 'objectivec',
-}
 const ROW = 25
-
-function syntax(source: string, language: string) {
-  const mode = names[language] ?? language.toLowerCase()
-  if (source.length > 250_000 || !hljs.getLanguage(mode)) return null
-  // Only the highlighter's own escaped output is used as HTML. Reopen multiline spans across numbered rows.
-  let html: string
-  try {
-    html = hljs.highlight(source, { language: mode, ignoreIllegals: true }).value
-  } catch {
-    return null
-  }
-  const stack: string[] = []
-  return html.split('\n').map((text) => {
-    const prefix = stack.join('')
-    for (const match of text.matchAll(/<span class="[^"]+">|<\/span>/g)) {
-      if (match[0] === '</span>') stack.pop()
-      else stack.push(match[0])
-    }
-    return prefix + text + '</span>'.repeat(stack.length)
-  })
+const levels = {
+  syntax: ['语法树', '按语法树提取声明及引用，跨文件关系为静态分析结果'],
+  rules: ['规则', '按该语言的声明或导入规则推断，部分符号可能遗漏'],
+  text: ['文本', '此文件可阅读和比较，未建立符号索引'],
 }
 
 const Lines = memo(function Lines({
@@ -86,7 +56,17 @@ const Lines = memo(function Lines({
   onRead: (n: number) => void
 }) {
   const rows = useMemo(() => content.split('\n'), [content])
-  const styled = useMemo(() => syntax(content, file.language), [content, file])
+  const [styled, setStyled] = useState<string[] | null>(null)
+  useEffect(() => {
+    let current = true
+    setStyled(null)
+    syntax(content, file.language).then((rows) => {
+      if (current) setStyled(rows)
+    })
+    return () => {
+      current = false
+    }
+  }, [content, file.language])
   const pane = useRef<HTMLDivElement>(null)
   const [offset, setOffset] = useState(0)
   const jumped = useRef(-1)
@@ -540,7 +520,7 @@ export default function Reader({
           </div>
           <footer>
             <span>
-              <b>{base(path).split('.').at(-1)?.toUpperCase()}</b>
+              {file.analysis && <b title={levels[file.analysis][1]}>{levels[file.analysis][0]}</b>}
               {file.language}
             </span>
             <span>{file.lines.toLocaleString()} 行</span>

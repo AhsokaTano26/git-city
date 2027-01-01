@@ -3,24 +3,32 @@ import { base, folder } from './model.ts'
 /** Repository paths remain the stable IDs. Classification happens relative
  * to a selected project, or to its enclosing service for a narrower scope. */
 export function isTest(path: string) {
-  return /(^|\/)(?:tests?|__tests__|specs?|testdata|fixtures?|mocks?)(\/|$)|(?:^|\/)test_[^/]+$|[._-](?:test|spec|mock)s?\.[^/]+$/i.test(
-    path,
+  return (
+    /(?:Test(?:s|Case)?|Spec)\.(?:java|kt|scala|groovy|cs|vb|swift|php|fs)$/.test(path) ||
+    /(^|\/)(?:(?:[^/]+[_.-])?tests?|__tests__|specs?|testdata|fixtures?|mocks?)(\/|$)|(?:^|\/)test_[^/]+$|(?:^|[\/._-])(?:test|spec|mock)s?\.[^/]+$/i.test(
+      path,
+    )
   )
 }
 
 export function entryRank(path: string, confirmed?: boolean) {
   const lower = path.toLowerCase()
+  // In Maven and Gradle layouts everything after the source root is a
+  // namespace, e.g. org.springframework.samples is a real application.
+  const projectPath = lower.split(/(?:^|\/)src\/main\/(?:java|kotlin|groovy|scala)\//)[0]
   if (
     confirmed === false ||
-    isTest(lower) ||
-    /(^|\/)(?:examples?|_?templates?|demos?|samples?|tools?|scripts?|migrations?|vendor|benchmarks?|generated|docs)(\/|$)/.test(
-      lower,
+    isTest(path) ||
+    /(?:^|\/)(?:build\.rs|setup\.py|hook\/(?:build|link)\.dart)$/.test(lower) ||
+    /(^|\/)(?:(?:[^/]*[_.-])?(?:examples?|demos?|samples?)|_?templates?|tools?|scripts?|migrations?|vendor|bench(?:es|marks?|suite)?|ci|fuzz(?:ing)?|generated|docs|\.github|\.agents)(\/|$)/.test(
+      projectPath,
     )
   )
     return Infinity
   if (
     !confirmed &&
-    !/^(?:__main__\.py|main\.(?:go|py|rs|js|mjs|ts|tsx|jsx|c|cpp|cc|java|kt|swift|dart)|program\.cs|[\w]*application\.java)$/.test(
+    !/^(?:public\/)?index\.php$/.test(lower) &&
+    !/^(?:__main__\.py|main\.(?:go|pyw?|rs|[cm]?[jt]sx?|c|cpp|cc|cxx|m|mm|java|kt|swift|dart|scala|cs|fs|vb|zig|nim|hs|ml|rb|php|exs?|erl|pl|r|jl|lua|gleam|groovy|adb|cbl|cob|gd|sh|bash|ps1|f90|pas|d)|program\.(?:cs|vb|fs)|[\w]*application\.(?:java|kt))$/.test(
       base(lower),
     )
   )
@@ -38,7 +46,7 @@ const servicePattern = /^(?:(?:src|internal)\/)?(?:apps?|services?|modules|packa
 const sector =
   /^(?:(?:src|internal)\/)?(?:gateway|api|auth|storage|database|workers?|notifications?|payments?|checkout)(?=\/)/i
 
-export function neighborhood(path: string, relative = path) {
+export function neighborhood(path: string, relative = path, confirmed?: boolean) {
   const local = relative.match(servicePattern)?.[0] ?? relative.match(sector)?.[0]
   const root = local
     ? path.slice(0, path.length - relative.length) + local
@@ -50,7 +58,14 @@ export function neighborhood(path: string, relative = path) {
       .slice(root.length + 1)
       .toLowerCase()
       .replace(/^src\//, '')
-    if (/^(?:server|main|app)\.(go|py|rs|ts|tsx|js|mjs|java|kt|cs|rb|php)$/.test(file)) service = 0
+    if (confirmed && Number.isFinite(entryRank(relative, confirmed))) service = 0
+    else if (
+      /^(?:server|main|app)\.(go|py|rs|ts|tsx|js|mjs|java|kt|cs|rb|php|dart|swift|scala|cpp|c|zig|lua)$/.test(
+        file,
+      ) ||
+      /^(?:program\.(?:cs|fs|vb)|public\/index\.php|__main__\.py)$/.test(file)
+    )
+      service = 0
     else if (/^(?:cmd\/[^/]+\/main|internal\/server\/server)\.go$/.test(file)) service = 1
     else if (
       /^(?:index|__init__|lib|mod)\.[^/]+$/.test(file) ||
@@ -62,16 +77,19 @@ export function neighborhood(path: string, relative = path) {
 }
 
 export function purpose(path: string, entry?: boolean) {
-  path = path.toLowerCase()
   if (isTest(path)) return 'lab'
+  path = path.toLowerCase()
   if (entryRank(path, entry) !== Infinity) return 'branch'
-  if (/\.(thrift|proto|graphql|gql)$/.test(path)) return 'contract'
+  if (/\.(?:thrift|proto|graphqls?|gql)$/.test(path)) return 'contract'
+  if (/\.(?:sql|psql|plsql|ddl|dml)$/.test(path)) return 'archive'
   if (/(^|\/)(?:dal|schema|migrations?|models?|repo|repository|storage)(\/|$)|_repo\./.test(path))
     return 'archive'
   if (/(^|\/)(?:cache|database|redis|telemetry)(\/|$)/.test(path)) return 'data'
   if (/(^|\/)(?:conf|config|wire|provider|bootstrap)([/.]|$)/.test(path)) return 'utility'
   if (/(^|\/)(?:auth|middleware|hertz_router|guards?)([/.]|$)/.test(path)) return 'guard'
   if (/(^|\/)(?:pack|rpc|mq|queue|client|hertz_handler|router|routes)([/.]|$)/.test(path)) return 'exchange'
+  if (/(^|\/)(?:makefile|cmakelists\.txt|dockerfile|containerfile|jenkinsfile|rakefile)(\.|$)/.test(path))
+    return 'workshop'
   if (/(^|\/)(?:tools?|scripts?|utils?|build|generate)([/.]|$)/.test(path)) return 'workshop'
   if (/(^|\/)(?:handlers?|controllers?|services?|biz|server)([/.]|$)/.test(path)) return 'counter'
   return 'office'

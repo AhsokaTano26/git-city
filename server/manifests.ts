@@ -1,21 +1,88 @@
 import { posix } from 'node:path'
-import { folder } from '../shared/model.ts'
+import { parse as toml } from 'smol-toml'
+import { base, folder } from '../shared/model.ts'
 import { boundedSet } from '../shared/cache.ts'
 import { pathResolver, type PathResolver } from './paths.ts'
 import type { git as runGit, readBlobs as fetchBlobs } from './git.ts'
 
+export type Packages = Map<string, Map<string, string>>
 export interface Manifests {
+  packages?: Packages
   modules: Map<string, string>
   entries: Set<string>
   resolve?: PathResolver
 }
 
+const manifestTypes = [
+  ['go.mod', /\.go$/i],
+  ['package.json', /\.(?:[cm]?[jt]sx?|vue|svelte|astro|es6?)$/i],
+  ['pyproject.toml', /\.py[wi]?$/i],
+  ['Cargo.toml', /\.rs$/i],
+  ['pubspec.yaml', /\.dart$/i],
+] as const
+const scriptConfigs = ['tsconfig.json', 'tsconfig.base.json', 'jsconfig.json']
+export const manifestNames = [...manifestTypes.map(([name]) => name), ...scriptConfigs]
+
 export function manifestFor(path: string) {
-  return path.endsWith('.go')
-    ? 'go.mod'
-    : /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/.test(path)
-      ? 'package.json'
-      : null
+  return manifestTypes.find(([, pattern]) => pattern.test(path))?.[0]
+}
+
+export function manifestGroup(path: string) {
+  const name = base(path)
+  return scriptConfigs.includes(name) ? 'package.json' : name
+}
+
+function fields(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+}
+
+function readPackage(
+  name: string,
+  raw: string,
+  packages: Packages,
+  entries: Set<string>,
+  paths: Set<string>,
+) {
+  const dir = folder(name)
+  function remember(lang: string, id: string) {
+    if (!packages.has(lang)) packages.set(lang, new Map())
+    packages.get(lang)!.set(dir, id)
+  }
+  function entry(rel: unknown) {
+    if (typeof rel !== 'string' || posix.isAbsolute(rel) || posix.normalize(rel).startsWith('../')) return
+    const path = posix.join(dir, rel)
+    if (paths.has(path)) entries.add(path)
+  }
+  if (base(name) === 'pubspec.yaml') {
+    const pkg = /^name:[ \t]*['"]?([a-zA-Z_]\w*)['"]?[ \t]*(?:#.*)?$/m.exec(raw)?.[1]
+    if (pkg) remember('Dart', pkg)
+    return
+  }
+  try {
+    const cfg = toml(raw)
+    if (base(name) === 'Cargo.toml') {
+      const pkg = fields(cfg.package).name
+      const id = fields(cfg.lib).name ?? pkg
+      if (typeof id === 'string') remember('Rust', id.replaceAll('-', '_'))
+      if (Array.isArray(cfg.bin)) for (const bin of cfg.bin) entry(fields(bin).path)
+    } else {
+      remember('Python', '')
+      const project = fields(cfg.project)
+      const poetry = fields(fields(cfg.tool).poetry)
+      for (const group of [project.scripts, project['gui-scripts'], poetry.scripts]) {
+        for (const ref of Object.values(fields(group))) {
+          if (typeof ref !== 'string' || !/^[\w.]+:/.test(ref)) continue
+          const stem = ref.split(':')[0].replaceAll('.', '/')
+          for (const prefix of ['', 'src/']) {
+            entry(prefix + stem + '.py')
+            entry(prefix + stem + '/__init__.py')
+          }
+        }
+      }
+    }
+  } catch {
+    // A partial manifest is common while scrubbing history.
+  }
 }
 
 function packageEntries(raw: string) {
@@ -43,6 +110,8 @@ export function manifestReader(root: string, git: typeof runGit, readBlobs: type
   return async (commit: string, paths: string[]): Promise<Manifests> => {
     const modules = new Map<string, string>(),
       entries = new Set<string>()
+    const packages: Packages = new Map(),
+      sources = new Set(paths)
     const wanted = new Set<string>()
     for (const path of paths) {
       const type = manifestFor(path)
@@ -51,11 +120,7 @@ export function manifestReader(root: string, git: typeof runGit, readBlobs: type
         const name = posix.join(dir, type)
         if (wanted.has(name)) break
         wanted.add(name)
-        if (type === 'package.json') {
-          wanted.add(posix.join(dir, 'tsconfig.json'))
-          wanted.add(posix.join(dir, 'jsconfig.json'))
-          wanted.add(posix.join(dir, 'tsconfig.base.json'))
-        }
+        if (type === 'package.json') for (const file of scriptConfigs) wanted.add(posix.join(dir, file))
         if (dir === '.') break
       }
     }
@@ -82,6 +147,8 @@ export function manifestReader(root: string, git: typeof runGit, readBlobs: type
       if (name.endsWith('go.mod')) {
         const mod = /^\s*module\s+"?([^"\s]+)"?/m.exec(raw)?.[1]
         if (mod) modules.set(dir, mod)
+      } else if (['Cargo.toml', 'pubspec.yaml', 'pyproject.toml'].includes(base(name))) {
+        readPackage(name, raw, packages, entries, sources)
       } else if (!name.endsWith('package.json')) {
         configs.set(name, raw)
       } else {
@@ -92,6 +159,6 @@ export function manifestReader(root: string, git: typeof runGit, readBlobs: type
       }
     }
     for (const [id, raw] of data) boundedSet(cache, id, raw, 128)
-    return { modules, entries, resolve: configs.size ? pathResolver(configs) : undefined }
+    return { modules, entries, packages, resolve: configs.size ? pathResolver(configs) : undefined }
   }
 }

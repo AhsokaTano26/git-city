@@ -305,6 +305,7 @@
 .reader > footer span:first-child {
   border: 0;
   padding-left: 0;
+  max-width: 56%;
 }
 .reader > footer span:last-child {
   margin-left: auto;

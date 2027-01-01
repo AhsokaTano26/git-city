@@ -20,7 +20,7 @@ function direction(key: string) {
 
 function arrival(path: string, scope: string, entry?: boolean): Arrival {
   const relative = scope ? path.slice(scope.length + 1) : path
-  const { area, service } = neighborhood(path, relative)
+  const { area, service } = neighborhood(path, relative, entry)
   const rank = entryRank(relative, entry)
   const role = purpose(relative, entry)
   const side = area === 'pkg' || role === 'workshop' ? 1 : role === 'contract' ? -1 : 0

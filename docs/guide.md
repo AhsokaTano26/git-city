@@ -5,7 +5,7 @@
 - **开始浏览**　[启动和打开仓库](#启动和打开仓库) · [地图和快捷键](#地图和快捷键) · [进楼读源码](#进楼读源码)
 - **读懂城市**　[布局和时间轴](#城市如何对应代码) · [版本对比和合并](#版本对比和合并历史) · [市政厅与服务区](#市政厅与服务区)
 - **分析项目**　[行政区与业务路线](#行政区与业务路线) · [城市健康](#城市健康)
-- **核对数据**　[生成文件](#自动生成的文件) · [解析范围](#解析范围) · [本地数据和离线示例](#本地数据和离线示例)
+- **核对数据**　[生成文件](#自动生成的文件) · [语言支持](#语言和调用关系) · [容量和渲染](#容量和渲染) · [本地数据和离线示例](#本地数据和离线示例)
 - **维护项目**　[常见问题](#常见问题) · [开发和验证](#开发和验证) · [许可](#许可)
 
 ## 启动和打开仓库
@@ -19,7 +19,7 @@ npm ci
 npm start
 ```
 
-在浏览器打开 [http://127.0.0.1:4178/](http://127.0.0.1:4178/)。服务只监听本机。首次启动缺少 `dist/client` 时会先构建页面。保留终端，按 `Ctrl+C` 停止服务。同一版本再次打开只需 `npm start`。
+在浏览器打开 [http://127.0.0.1:4178/](http://127.0.0.1:4178/)。服务只监听本机。首次启动或检测到前端、共享源码、构建配置或锁文件比 `dist/client/index.html` 更新时，服务会自动构建页面。保留终端，按 `Ctrl+C` 停止服务。同一版本再次打开只需 `npm start`。
 
 在 macOS 上也可以双击 [启动 Git 城市.command](../启动%20Git%20城市.command)。启动器会检查依赖、启动服务并打开浏览器。
 
@@ -59,7 +59,7 @@ npm start -- "/path/to/project"
 
 ## 进楼读源码
 
-1. **定位文件。** 按 `⌘ K` 或 `Ctrl K` 搜索 `core.controller.js`，回车定位，点「进入建筑」。也可以直接双击地图上的建筑。
+1. **定位文件。** 按 `⌘ K` 或 `Ctrl K` 搜索 `core.controller.js`，回车定位，点「进入建筑」。也可以直接双击地图上的建筑。多语言仓库的搜索框旁会出现「全部语言」，下拉列表按该版本的文件数排列。选定一种语言后，输入部分路径即可缩小范围。
 2. **在楼层间移动。** 在默认提交 `7ccd4a2` 打开「大纲」，点 `determineLastEvent`。阅读器停在[第 94 行](https://github.com/chartjs/Chart.js/blob/7ccd4a2d1463b0c5082de2538857554d9428d8d3/src/core/core.controller.js#L94)，属于二楼的第 69 到 136 行。使用 `⌘ F` 或 `Ctrl F` 在当前文件中查找。
 3. **顺着调用找实现。** 点「调用」里的 `helpers.core.ts`，查看第 103 行的 `callback` 定义。左上箭头返回上一文件。「依赖」也可以打开相关文件。
 4. **回到旧版本。** 「历史」按路径列出文件改动。选择一条记录，源码和整座城市会切换到相应提交。
@@ -77,7 +77,7 @@ npm start -- "/path/to/project"
 
 ### 时间轴
 
-时间轴沿当前分支的第一父链排列。合并相对第一个父提交应用变更，重命名按旧址拆除和新址建造表现。时间按 UTC 显示，横轴按提交序号等距排列，柱高表示区间内源码文件的变动次数。指定子目录后只保留涉及该路径的提交，以及可能影响所在模块的上级 `go.mod`、`package.json`、`tsconfig.json` 或 `jsconfig.json` 变更。浅克隆只显示本地已有历史。重新打开仓库可以读取新提交。
+时间轴沿当前分支的第一父链排列。合并相对第一个父提交应用变更，重命名按旧址拆除和新址建造表现。时间按 UTC 显示，横轴按提交序号等距排列，柱高表示区间内源码文件的变动次数。指定子目录后只保留涉及该路径的提交，以及可能影响所在模块的上级 `go.mod`、`package.json`、`tsconfig.json`、`tsconfig.base.json`、`jsconfig.json`、`pyproject.toml`、`Cargo.toml` 或 `pubspec.yaml` 变更。浅克隆只显示本地已有历史。重新打开仓库可以读取新提交。
 
 ### 道路和地铁
 
@@ -112,7 +112,9 @@ npm start -- "/path/to/project"
 
 打开有主程序的仓库，点地图上的金色「市政厅」就能定位主入口。点「漫游」从广场出发，按 W 走上台阶，或按 E 直接看代码。选中其他建筑再漫游，会从那栋楼前出发。
 
-Go 入口需要在 `package main` 中声明 `func main`，可执行的 `cmd/app/main.go` 优先。JavaScript 和 TypeScript 项目会检查当前提交的 `package.json` 中直接指向源码的入口。也会识别 `src/main.rs`、`__main__.py` 等常用路径。示例、测试和工具目录不参与。多个候选按入口声明、路径和名称选出一座市政厅。没有入口的库可以从与其他文件调用较多的实现文件开始漫游。
+入口优先看选中版本里的声明与项目配置。Go 入口需要在 `package main` 中声明 `func main`，可执行的 `cmd/app/main.go` 优先。Java 会找 `static void main`，C# 会找 `static Main` 或顶层语句，Swift 会找 `@main`，Python 会找 `if __name__ == "__main__"`。所以 `PetClinicApplication.java` 也可以成为市政厅。
+
+Git 城市还会读取 `package.json` 直接指向源码的入口、`pyproject.toml` 中的脚本和 `Cargo.toml` 的显式二进制路径。部分语言可按 `__main__.py`、`main.swift` 等约定路径定位。示例、测试和工具目录通常不参与。多个候选按入口声明、路径和名称选出一座市政厅。没有入口的库可以从与其他文件调用较多的实现文件开始漫游。
 
 钟盘和时间轴同用提交的 UTC 时间。楼层按源码行数计算，钟塔、圆顶、烟囱等屋顶构件不计楼层。已有建筑升格为市政厅时会适配原来的地块。
 
@@ -142,7 +144,7 @@ Go 入口需要在 `package main` 中声明 `func main`，可执行的 `cmd/app/
 
 「业务路线」可以按启动入口、RPC、接口实现、契约引用、函数调用或模块依赖筛选。试着搜一个服务方法。编号对应地图上的站点，点击行号直达接口声明、实现或调用处。选择「沿此站追踪」可接着查看经过该文件的路线。Go 的启动回调与直接函数调用分开记录。
 
-「两点寻路」可用文件名、地标或点选地图指定起点和终点。默认按调用和业务关联的方向查找最少连接数。开启「允许依赖中转」后才会经过导入关系。IDL 操作按方法与声明行区分，已知 Go 接收者和调用者时按其定义约束中转。路线展示可追踪的跨文件关联，无法证明某次请求实际执行了完整链路。
+「两点寻路」可用文件名、地标或点选地图指定起点和终点。默认按调用和业务关联的方向查找最少连接数。开启「允许依赖中转」后才会经过导入关系。IDL 操作按方法与声明行区分，已知接收者和调用者时按其定义约束中转。路线展示可追踪的跨文件关联，无法证明某次请求实际执行了完整链路。
 
 ## 城市健康
 
@@ -173,7 +175,7 @@ Go 入口需要在 `package main` 中声明 `func main`，可执行的 `cmd/app/
 
 Git 城市默认排除自动生成的文件。点右上角「使用帮助」，在「当前数据」里可以看到这个版本的排除数量。过滤只影响视图，不会改动仓库。
 
-- 先检查仓库内的完整路径，再按文件版本检查开头 8 KiB 内的生成声明。常见例子有 `kitex_gen/`、`__generated__/`、`*.pb.go`、`wire_gen.go` 和 Ent、MockGen 的 `Code generated … DO NOT EDIT` 标记。具体规则见 [server/generated.ts](../server/generated.ts)。
+- 先检查仓库内的完整路径，再按文件版本检查开头 8 KiB 内的生成声明。常见例子有 `kitex_gen/`、`__generated__/`、`*.pb.go`、`wire_gen.go`、`*_pb2.py`、`*.g.cs`、`*.freezed.dart`、Flutter 插件注册文件、带终端颜色控制符的输出快照和 Ent、MockGen 的 `Code generated … DO NOT EDIT` 标记。具体规则见 [server/generated.ts](../server/generated.ts)。
 - 手写的 Ent 数据模型、生成器与生成指令、测试和带业务逻辑的 Hertz 处理函数仍可阅读。仅含生成指令的 Go 文件不会承接已移除代码的调用。没有明显标记的自定义产物可能留下，符合保留字或命名规则的手写文件也可能被排除。
 - 过滤发生在生成时间轴、统计行数、查找文件和解析关系之前。只改生成文件的提交仍在时间轴上，源码变更为零。同一路径在手写和生成版本之间切换时，按可见的建筑计算新建或拆除。切换分支或指定子目录时沿用同一套规则。
 
@@ -181,10 +183,32 @@ Git 城市默认排除自动生成的文件。点右上角「使用帮助」，�
 
 ### 语言和调用关系
 
-- Go 使用 Lezer 语法树和当前版本的 `go.mod` 解析包路径、别名、词法作用域和函数声明，无需安装 Go。每个包依赖选一栋代表建筑，能定位的调用指向声明所在文件。生产代码不会连到 `_test.go` 的实现。识别别名、接收者、常见构造函数返回值和字段调用，跳转尽量保留具体声明行及调用行。
-- 以 TypeScript 语法树解析 JavaScript、TypeScript、JSX、TSX 和部分 Vue、Svelte、Astro 脚本，识别常见的静态导入、转导出、别名和 CommonJS 调用。按所选提交读取相邻及上级目录中的配置，支持常用 `tsconfig.json` / `jsconfig.json` 的 `baseUrl` 和 `paths` 映射。
-- Thrift 和 Protobuf 接口文件可直接阅读，能解析的 `include` 和 `import` 会成为地铁线路。Go 客户端和处理函数通过 `go_package`、生成包路径、服务名和方法名与手写 IDL 关联，推断的关系有单独标记。Python、C/C++、Java、Rust 等使用基于语法特征的近似匹配。所有支持的扩展名见 [server/languages.ts](../server/languages.ts)。识别为源码的文件即使没有可解析的调用也可以打开。
-- 关系图只描述能在当前范围内静态解析的跨文件关系。动态分派、运行时导入、项目自定义路径别名、外部依赖和部分语言构造可能遗漏或误连。源码使用 UTF-8 解码。超长文件会使用分段渲染或纯文本。
+按 `⌘ K` 或 `Ctrl K` 打开搜索，在多语言仓库中选一种语言，例如 Rust。进入文件后，阅读器底栏会显示当前文件采用「语法树」「规则」还是「文本」。语法高亮和调用解析各自独立。有颜色的代码也可能找不到调用目标。
+
+[文件识别表](../server/languages.ts) 收录 78 类语言、框架和文件格式，覆盖 205 种不重复的扩展名，另有 `Dockerfile`、`Makefile`、`Jenkinsfile` 等特殊文件名。无扩展名的脚本按首行解释器识别，MicroPython 使用 Python 解析器。`.m`、`.h`、`.pl` 和 `.inc` 会结合文件内容判断。
+
+| 解析方式         | 语言和格式                                                                                                                       | 能看到什么                                                                                                                                           |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 语法树           | Go                                                                                                                               | 结合 `go.mod` 解析包、别名、作用域、接收者和部分构造函数返回值。包依赖选一栋代表建筑，调用指向声明所在文件。                                         |
+| 语法树           | JavaScript、TypeScript、Vue、Svelte、Astro                                                                                       | 识别 JSX、TSX、组件脚本、静态导入、转导出和常用 CommonJS 写法。读取 TypeScript 和 JavaScript 配置中的 `baseUrl` 与 `paths`。                         |
+| 语法树           | Python、Ruby、PHP、Perl、Lua、Shell、PowerShell                                                                                  | 识别常用函数定义及模块引用，例如 `from .tools import send as emit`、`require_relative` 和 `source`。Shell 使用 Bash 语法，其他方言可能缺失部分结构。 |
+| 语法树           | Java、Kotlin、Scala、Groovy、C#、F#、Swift、Dart                                                                                 | 利用包、命名空间、类名、别名及部分接收者类型定位方法。Swift 识别 `Sources` 下的模块，Dart 按 `pubspec.yaml` 解析 `package:` 路径。                   |
+| 语法树           | C、C++、Objective-C、Rust、Zig、Assembly、Delphi、Solidity                                                                       | 从头文件、模块或单元找到声明。Rust 识别 `mod`、`use`、`crate`、`super` 和部分公开转导出。汇编识别常用标签、包含文件和直接调用。                      |
+| 语法树           | R、Julia、MATLAB、Fortran、SQL                                                                                                   | 识别相应的函数、子程序、模块或数据库对象。SQL 中对表的引用形成依赖，可定位的函数调用形成道路。                                                       |
+| 语法树           | Haskell、Clojure、Lisp、OCaml、Erlang、Elixir、Gleam、Nix                                                                        | 提取函数与模块，识别常见的限定调用、导入和别名。Lisp 采用 Common Lisp 语法。                                                                         |
+| 语法树           | HTML、CSS                                                                                                                        | 解析页面 ID、选择器、本地脚本、样式表和 `@import`，用于查找大纲和文件依赖。                                                                          |
+| 规则             | Protobuf、Thrift、GraphQL                                                                                                        | 提取接口或类型声明。Protobuf 与 Thrift 可解析本地 `import` 或 `include`，服务方法可用于业务路线。                                                    |
+| 规则             | GDScript、Visual Basic .NET、VBA、VBScript、Ada、COBOL、Nim、Lean、Scheme、Prolog、D、Crystal、Elm、Tcl、Awk、CoffeeScript、Haxe | 以该语言的常见写法匹配声明、引入或调用。多行语句和复杂表达式可能遗漏。                                                                               |
+| 规则             | SCSS、Less、GLSL、WGSL、Verilog、VHDL、QML、WebAssembly、CMake、Makefile、Dockerfile、Batch                                      | 根据格式提取选择器、函数、模块、构建目标或阶段等。部分格式仅提供大纲。                                                                               |
+| 按内核语言或文本 | Jupyter Notebook、Ziggy                                                                                                          | Notebook 只拼接代码单元，单元间用空行分隔。楼高、行号、跳转和差异都用这份源码。无法识别内核时保留代码文本。Ziggy 支持阅读与对比。                    |
+
+**为什么地铁和道路会去不同的楼？** `main.cpp` 引入 `client.hpp`，在第 20 行调用 `client.send()`。地铁终点是头文件。若 `client.cpp` 里有唯一匹配的实现，「调用」可以直接进入这份实现，再从反向调用跳回第 20 行。只有声明时可能停在头文件。多个实现无法区分时，地图会保留依赖，省略无法确认的道路。
+
+**不同语言的服务如何连接？** 同一份手写 IDL 可把调用方和服务端连在一起。除了 Go 的包路径规则，Git 城市还会检查 Python、Java、Kotlin、C#、Rust、Dart 和 TypeScript 中的客户端类型、服务基类或实现声明。比如 [Python gRPC 的 `Stub` 与 `Servicer`](https://grpc.io/docs/languages/python/generated-code/) 和 [Java gRPC 的 `ImplBase`](https://grpc.io/docs/languages/java/generated-code/) 都能帮助定位服务。服务和方法需要同时匹配，重名且无法区分时跳过。这类业务路线标为「推测」。
+
+**分析边界**　Go 使用 Lezer，JavaScript 和 TypeScript 系列使用 TypeScript 解析器，另有 38 种 [Tree-sitter 语法](../server/parsers/trees.ts) 由本地服务按需加载。首次安装后无需下载语法、安装目标编译器、运行项目或启动 Notebook 内核。脚本、模板和方言只覆盖相应解析器能识别的部分。源码以 UTF-8 读取。遇到解析失败、语法树过大或解析超时的文件，仍可看文本和比较版本。
+
+道路只覆盖选中范围里可静态定位的跨文件调用。动态分派、反射、宏、重载、构建条件、运行时导入、外部包和自定义别名可能造成漏连或误连。可用[多语言测试样例](../tests/languages.test.ts)核对具体写法。
 
 ### 容量和渲染
 
@@ -216,7 +240,7 @@ Chart.js 源码依照 [MIT 许可](../demo/LICENSE-Chart.js.txt) 随附。在本
 
 **更新 Git 城市后，页面还是旧版？**
 
-停止服务，在 Git 城市项目目录运行以下命令。`npm start` 会复用已有的构建产物，更新后需要重新构建。
+停止旧服务，在 Git 城市项目目录按锁文件更新依赖。`npm start` 通常会自动重建过期页面。如果文件时间戳没有变化，可运行以下命令强制刷新。
 
 ```sh
 npm ci

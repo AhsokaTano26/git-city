@@ -4,9 +4,9 @@ import { homedir } from 'node:os'
 import { basename, isAbsolute } from 'node:path'
 import type { Commit, Snapshot } from '../shared/model.ts'
 import type { LogEntry } from '../shared/review.ts'
-import { inScope, language } from './languages.ts'
+import { extensionless, inScope, language, shebang } from './languages.ts'
 import { generatedContent, generatedPath } from './generated.ts'
-import { manifestFor, manifestReader } from './manifests.ts'
+import { manifestFor, manifestReader, manifestGroup, manifestNames } from './manifests.ts'
 
 export interface Change {
   meta: Commit
@@ -42,7 +42,18 @@ export interface Project {
 
 export class UserError extends Error {}
 export const MAX_BYTES = 1024 * 1024
-type BlobKind = 'visible' | 'generated' | 'binary' | 'oversized'
+type BlobKind = 'visible' | 'script' | 'generated' | 'binary' | 'oversized'
+function classify(bytes: Buffer): BlobKind {
+  const head = bytes.toString('utf8', 0, 8192)
+  return generatedContent(head) ? 'generated' : shebang(head) ? 'script' : 'visible'
+}
+
+// Shebangs are a property of a blob, acceptance of an extensionless script is path-specific.
+function kindFor(path: string, kind?: BlobKind) {
+  if (kind === 'script') return 'visible'
+  if (kind === 'visible' && !language(path)) return 'unsupported'
+  return kind
+}
 export type Classification = Map<string, BlobKind>
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/
 const regular = (mode: string) => mode === '100644' || mode === '100755'
@@ -110,13 +121,7 @@ export async function readHistory(
     paths.push(scope + '/')
     let prefix = ''
     for (const dir of scope.split('/')) {
-      paths.push(
-        prefix + 'go.mod',
-        prefix + 'package.json',
-        prefix + 'tsconfig.json',
-        prefix + 'tsconfig.base.json',
-        prefix + 'jsconfig.json',
-      )
+      for (const name of manifestNames) paths.push(prefix + name)
       prefix += dir + '/'
     }
   }
@@ -139,7 +144,7 @@ export async function readHistory(
   const history: Change[] = []
   const unsupported = new Map<Change, number>()
   const unchecked = new Set<string>()
-  const scoped = new Map<Change, { direct: boolean; go: boolean; script: boolean }>()
+  const scoped = new Map<Change, { direct: boolean; groups: Set<string> }>()
   let offset = 0
   const next = () => {
     const end = raw.indexOf(0, offset)
@@ -166,16 +171,15 @@ export async function readHistory(
       const path = next()
       const change = history[history.length - 1]
       if (scope) {
-        if (!scoped.has(change)) scoped.set(change, { direct: false, go: false, script: false })
+        if (!scoped.has(change)) scoped.set(change, { direct: false, groups: new Set() })
         const touched = scoped.get(change)!
         if (path.startsWith(scope + '/')) touched.direct = true
-        else if (path.endsWith('go.mod')) touched.go = true
-        else if (/(?:package|tsconfig(?:\.base)?|jsconfig)\.json$/.test(path)) touched.script = true
+        else touched.groups.add(manifestGroup(path))
       }
       if (!inScope(path, scope)) continue
       const [oldMode, newMode, , hash] = token.slice(1).split(' ')
       if (!regular(oldMode) && !regular(newMode)) continue
-      if (!language(path)) {
+      if (!language(path) && !extensionless(path)) {
         const delta = Number(regular(newMode)) - Number(regular(oldMode))
         if (delta) unsupported.set(change, (unsupported.get(change) ?? 0) + delta)
         continue
@@ -187,23 +191,21 @@ export async function readHistory(
   }
   // Path rules must not taint a blob reused in a handwritten location.
   for await (const { id, bytes } of sourceBlobs(dir, [...unchecked], 'headers', known, sizes)) {
-    known.set(id, generatedContent(bytes.toString('utf8', 0, 8192)) ? 'generated' : 'visible')
+    known.set(id, classify(bytes))
   }
   const changes = visibleHistory(history.reverse(), known, unsupported)
   if (!scope) return changes
-  const sources = { 'go.mod': new Set<string>(), 'package.json': new Set<string>() }
+  const sources = new Map<string, Set<string>>()
   return changes.filter((change) => {
     const touched = scoped.get(change)
     if (!touched) return false
-    if (!touched.direct)
-      return (
-        (touched.go && sources['go.mod'].size > 0) || (touched.script && sources['package.json'].size > 0)
-      )
+    if (!touched.direct) return [...touched.groups].some((name) => sources.get(name)?.size)
     for (const [path, id] of change.updates) {
       const name = manifestFor(path)
       if (!name) continue
-      if (id) sources[name].add(path)
-      else sources[name].delete(path)
+      if (!sources.has(name)) sources.set(name, new Set())
+      if (id) sources.get(name)!.add(path)
+      else sources.get(name)!.delete(path)
     }
     return true
   })
@@ -213,7 +215,7 @@ export async function readHistory(
 // A path may alternate between handwritten and generated during its lifetime.
 function visibleHistory(history: Change[], kinds: Classification, unsupported: Map<Change, number>) {
   const visible = new Set<string>()
-  const hidden = new Map<string, Exclude<BlobKind, 'visible'>>()
+  const hidden = new Map<string, 'binary' | 'oversized' | 'generated' | 'unsupported'>()
   const totals = { generated: 0, binary: 0, oversized: 0, unsupported: 0 }
   for (const change of history) {
     totals.unsupported += unsupported.get(change) ?? 0
@@ -224,7 +226,7 @@ function visibleHistory(history: Change[], kinds: Classification, unsupported: M
         totals[previous]--
         hidden.delete(path)
       }
-      const kind = !id ? null : generatedPath(path) ? 'generated' : kinds.get(id)
+      const kind = !id ? null : generatedPath(path) ? 'generated' : kindFor(path, kinds.get(id))
       if (kind === undefined) throw new UserError('无法确认源码对象的类型，请检查本地历史是否完整。')
       if (kind && kind !== 'visible') {
         totals[kind]++
@@ -376,7 +378,7 @@ async function contributions(
       const [, mode, before, id] = token.slice(1).split(' ')
       if (!regular(mode) || id === before) continue
       if (known.has(id)) {
-        if (known.get(id) === 'visible') entry.paths.push(path)
+        if (kindFor(path, known.get(id)) === 'visible') entry.paths.push(path)
       } else {
         if (!pending.has(id)) pending.set(id, [])
         pending.get(id)!.push({ path, entry })
@@ -384,9 +386,10 @@ async function contributions(
     }
   }
   for await (const { id, bytes } of sourceBlobs(root, [...pending.keys()], 'headers', known, sizes)) {
-    const visible = !generatedContent(bytes.toString('utf8', 0, 8192))
-    known.set(id, visible ? 'visible' : 'generated')
-    if (visible) for (const { path, entry } of pending.get(id)!) entry.paths.push(path)
+    const kind = classify(bytes)
+    known.set(id, kind)
+    for (const { path, entry } of pending.get(id)!)
+      if (kindFor(path, kind) === 'visible') entry.paths.push(path)
   }
   return columns.map((rows) => rows.filter((c) => c.paths.length))
 }

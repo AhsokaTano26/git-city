@@ -2,6 +2,7 @@ import type { DocumentContent, Edit, FileChange, Revision, Snapshot, SourceFile 
 import { Timeline, UserError } from './git.ts'
 import type { Project } from './git.ts'
 import { language } from './languages.ts'
+import { document } from './notebooks.ts'
 import { ownerAt } from './go.ts'
 import { connect, parseFile } from './analysis.ts'
 import type { Parsed } from './analysis.ts'
@@ -13,9 +14,13 @@ import { MAX_BYTES } from './git.ts'
 
 const registries = new WeakMap<Project, Promise<Parcels>>()
 const parsedByProject = new WeakMap<Project, Map<string, Parsed>>()
-const sourceKey = (path: string, hash: string) => hash + path.slice(path.lastIndexOf('.'))
+// Equal blobs can be a header in one directory and a script in another.
+const sourceKey = (path: string, hash: string) =>
+  hash + ':' + (language(path) ?? 'script') + ':' + (path.match(/\.[^./]+$/)?.[0] ?? '')
 const isGoEntry = (info: Parsed) =>
   !!info.go && !info.go.toolOnly && info.go.pkg === 'main' && info.go.functions.has('main')
+const entryHint = (info: Parsed, path: string, entries?: Set<string>) =>
+  info.go ? isGoEntry(info) : entries?.has(path) ? true : info.entry
 const totalBytes = (project: Project, tree: Map<string, string>) =>
   [...new Set(tree.values())].reduce((n, id) => n + (project.sizes?.get(id) ?? 0), 0)
 
@@ -34,24 +39,36 @@ function ledgerFor(project: Project, head: string, timeline: Timeline) {
     const tip = baseline.at(baseline.changes.length - 1)
     const scope = project.demo ? '' : project.scope
     const paths = tip.size <= maxBuildings ? [...tip.keys()] : []
-    // Reuse parsed Go headers across branches. A library named main.go
-    // must not take the city-centre plot away from the executable.
+    // Give confirmed executables the central plot even if their file name is unconventional.
     const hints = new Map<string, boolean>()
     if (paths.length && project.manifests && totalBytes(project, tip) <= 96 * MAX_BYTES) {
       const cache = cacheFor(project)
-      const golang = paths.filter((path) => path.endsWith('.go'))
-      const need = [...new Set(golang.map((p) => tip.get(p)!))]
+      const candidates = paths.filter((p) =>
+        /\.(go|pyw?|java|kt|cs|swift|dart|rs|scala|c|m|mm|cc|cpp|cxx|vb|rb|zig|fsx?|hs|f(?:or|77|90|95|03|08|18)?|groovy|jl|gleam|erl|exs?|pas|dpr|asm|s|sh|bash)$/i.test(
+          p,
+        ),
+      )
+      const need = [...new Set(candidates.map((p) => tip.get(p)!))]
       const [bodies, config] = await Promise.all([
         project.blobs(need),
         project.manifests(baseline.changes.at(-1)!.meta.id, paths),
       ])
-      for (const path of golang) {
+      for (const path of candidates) {
         const id = tip.get(path)!,
           key = sourceKey(path, id)
         const source = bodies.get(id)
         if (source === undefined) continue
-        const info = cache.get(key) ?? parseFile(path, source)
-        hints.set(path, isGoEntry(info))
+        if (
+          !path.endsWith('.go') &&
+          !/main|UIApplicationMain|NSApplicationMain|__FILE__|EntryPoint|\bprogram\s|\b_?start:/i.test(
+            source,
+          ) &&
+          !/\/(?:main|program)\./i.test('/' + path)
+        )
+          continue
+        const info = cache.get(key) ?? (await parseFile(path, source))
+        const entry = entryHint(info, path, config.entries)
+        if (entry !== undefined) hints.set(path, entry)
         boundedSet(cache, key, info, 5000)
       }
       for (const path of config.entries) if (!hints.has(path)) hints.set(path, true)
@@ -196,7 +213,7 @@ export class City {
         if (!fresh.has(id)) {
           const content = contents.get(hash)
           if (content === undefined) throw new UserError('该提交缺少源码对象，无法完整显示。')
-          const info = parseFile(path, content)
+          const info = await parseFile(path, content)
           fresh.set(id, info)
           boundedSet(this.parsed, id, info, 5000)
         }
@@ -207,15 +224,22 @@ export class City {
         path,
         hash,
         lines: info.lines,
-        language: language(path)!,
+        language: info.language,
+        analysis: info.analysis,
         parcel: this.parcels.at(path, index),
       }
-      if (info.go) item.entry = isGoEntry(info)
-      else if (config?.entries.has(path)) item.entry = true
+      const entry = entryHint(info, path, config?.entries)
+      if (entry !== undefined) item.entry = entry
       if (!this.project.demo && this.project.scope) item.relative = path.slice(this.project.scope.length + 1)
       files.push(item)
     }
-    const { links, occurrences, business } = connect(files, parsed, config?.modules, config?.resolve)
+    const { links, occurrences, business } = connect(
+      files,
+      parsed,
+      config?.modules,
+      config?.resolve,
+      config?.packages,
+    )
     // Index call sites once. Several handlers can call the same method.
     const definitions = new Map(
       links
@@ -229,8 +253,7 @@ export class City {
         const d = definitions.get(path + '\0' + site.target)?.get(site.name + '\0' + site.targetLine)
         if (!d) continue
         d.callLine ??= site.line
-        if (!go) continue
-        const source = ownerAt(go, site.line)
+        const source = go ? ownerAt(go, site.line) : site.owner
         if (!source) continue
         d.callers ??= []
         if (d.callers.at(-1)?.[0] !== source) d.callers.push([source, site.line])
@@ -288,12 +311,12 @@ export class City {
     if (!hash) throw new UserError('该版本中没有这个文件。')
     const content = (await this.project.blobs([hash])).get(hash)
     if (content === undefined) throw new UserError('无法读取该版本的文件。')
-    const info = this.parsed.get(sourceKey(path, hash)) ?? parseFile(path, content)
+    const info = this.parsed.get(sourceKey(path, hash)) ?? (await parseFile(path, content))
     const frame = await this.analyze(index)
     return {
-      content,
+      content: document(path, content).text,
       outline: info.outline,
-      file: { path, hash, language: language(path)!, lines: info.lines },
+      file: { path, hash, language: info.language, analysis: info.analysis, lines: info.lines },
       occurrences: frame.occurrences.get(path) ?? [],
     }
   }

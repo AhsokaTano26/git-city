@@ -1,46 +1,89 @@
 import ts from 'typescript'
 import { posix } from 'node:path'
 import type { BusinessLink, Connection, DocumentContent, OutlineItem, SourceFile } from '../shared/model.ts'
-import { base, folder, lineCount } from '../shared/model.ts'
-import { language } from './languages.ts'
+import { folder, lineCount } from '../shared/model.ts'
+import { document } from './notebooks.ts'
+import { scriptFactories } from './parsers/factories.ts'
+import { parseTree, grammars } from './parsers/trees.ts'
+import { parseRules } from './parsers/rules.ts'
+import { connectModules } from './parsers/resolve.ts'
+import type { Packages } from './manifests.ts'
 import { connectGo, parseGo } from './go.ts'
 import type { GoSource } from './go.ts'
 import type { PathResolver } from './paths.ts'
 import { parseContract, connectContracts, type Contract } from './contracts.ts'
 
-interface Usage {
+export interface Usage {
+  // An empty binding list imports a file for side effects only unless marked open.
+  mode?: 'open' | 'namespace' | 'relative' | 'system' | 'module' | 'symbol'
+  only?: string[]
+  hide?: string[]
   line?: number
   spec: string
   bindings: [string, string][]
   reexport?: boolean
+  scope?: [startLine: number, endLine: number]
 }
-type Call = { receiver: string; name: string; line: number }
+export type Call = { receiver: string; name: string; line: number; owner?: number; instance?: boolean }
 
 export interface Parsed {
+  language: string
+  analysis: NonNullable<SourceFile['analysis']>
+  entry?: boolean
+  namespace?: string
+  bases?: Map<string, string[]>
+  // Nested declarations stay in the reader outline, never in the public symbol index.
+  nested?: Set<number>
+  // Forward declarations without a body, keyed by outline index.
+  prototypes?: Set<number>
   lines: number
   outline: OutlineItem[]
   imports: Usage[]
   calls: Call[]
   exports: Map<string, string>
+  wildcard?: Set<string>
+  // Dart named constructors and static methods that return the declaring class.
+  dartFactories?: Set<string>
+  esModule?: boolean
+  // Module bindings backed by a function returned from a local factory.
+  returned?: Map<string, number>
   go?: GoSource
   contract?: Contract
 }
 
 const scriptLang = new Set(['JavaScript', 'TypeScript', 'Vue', 'Svelte', 'Astro'])
 
-export function parseFile(path: string, source: string): Parsed {
-  const result: Parsed = { lines: lineCount(source), outline: [], imports: [], calls: [], exports: new Map() }
-  const lang = language(path)!
-  if (scriptLang.has(lang)) {
-    try {
-      parseScript(path, source, result)
-    } catch {
-      /* Malformed or deeply nested code still gets a building and a reader. */
+export async function parseFile(path: string, raw: string): Promise<Parsed> {
+  const { lang, text: source } = document(path, raw)
+  const result: Parsed = {
+    language: lang,
+    analysis: 'syntax',
+    lines: lineCount(source),
+    outline: [],
+    imports: [],
+    calls: [],
+    exports: new Map(),
+  }
+  try {
+    if (scriptLang.has(lang)) parseScript(path, source, result)
+    else if (lang === 'Go') parseGo(source, result)
+    else if (lang === 'Thrift' || lang === 'Protobuf') {
+      result.analysis = 'rules'
+      parseContract(source, result)
+    } else if (grammars.has(lang)) await parseTree(source, result)
+    else parseRules(source, result)
+  } catch {
+    // Incomplete or pathological input must not make its revision unreadable.
+    return {
+      language: lang,
+      analysis: 'text',
+      lines: result.lines,
+      outline: [],
+      imports: [],
+      calls: [],
+      exports: new Map(),
     }
-  } else if (lang === 'Go') parseGo(source, result)
-  else if (lang === 'Thrift' || lang === 'Protobuf') parseContract(source, result)
-  else if (lang === 'Python') parsePython(source, result)
-  else parseCommon(source, result)
+  }
   return result
 }
 
@@ -65,6 +108,8 @@ function parseScript(path: string, source: string, out: Parsed) {
       ? ts.ScriptKind.TSX
       : ts.ScriptKind.TS
   const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
+  out.esModule = ts.isExternalModule(tree)
+  const { aliases, direct } = scriptFactories(tree)
   // Namespace exports may themselves be named call, apply or bind. Look at
   // all import declarations first, since they can also follow their uses.
   const namespaces = new Set<string>()
@@ -75,10 +120,23 @@ function parseScript(path: string, source: string, out: Parsed) {
   }
   const line = (n: ts.Node) => tree.getLineAndCharacterOfPosition(n.getStart(tree)).line + 1
   const add = (name: string, node: ts.Node, kind: OutlineItem['kind'] = 'function') => {
-    if (name && name.length < 160) out.outline.push({ name, line: line(node), kind })
+    if (!name || name.length >= 160) return
+    const receiver =
+      (ts.isMethodDeclaration(node) ||
+        ts.isGetAccessor(node) ||
+        ts.isSetAccessor(node) ||
+        ts.isPropertyDeclaration(node)) &&
+      ts.isClassLike(node.parent)
+        ? (node.parent.name?.text ?? 'default')
+        : undefined
+    for (const alias of aliases.get(node) ?? []) (out.returned ??= new Map()).set(alias, out.outline.length)
+    if (ts.findAncestor(node.parent, ts.isFunctionLike)) (out.nested ??= new Set()).add(out.outline.length)
+    if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && !node.body)
+      (out.prototypes ??= new Set()).add(out.outline.length)
+    out.outline.push({ name, line: line(node), kind, ...(receiver ? { receiver } : {}) })
   }
-  const addImport = (spec: string, bindings: Usage['bindings'] = [], reexport = false) =>
-    out.imports.push({ spec, bindings, reexport })
+  const addImport = (spec: string, bindings: Usage['bindings'] = [], reexport = false, at?: number) =>
+    out.imports.push({ spec, bindings, reexport, line: at })
   const name = (n: ts.Node | undefined) => n?.getText(tree) ?? ''
   const commonJs = (node: ts.Node) =>
     ts.isCallExpression(node) &&
@@ -91,6 +149,41 @@ function parseScript(path: string, source: string, out: Parsed) {
   // Keep local bindings out of the import graph, including declarations
   // below a reference and destructured function arguments.
   const locals = new WeakMap<ts.Node, Set<string>>()
+  // Keep the type on the declaring scope, so a parameter can hide an outer
+  // instance with the same spelling. No user code or compiler host is invoked.
+  const types = new WeakMap<ts.Node, Map<string, string>>()
+  function rememberType(
+    scope: ts.Node,
+    node: ts.ParameterDeclaration | ts.VariableDeclaration | ts.PropertyDeclaration,
+    property = false,
+  ) {
+    if (!ts.isIdentifier(node.name)) return
+    const init = node.initializer
+    const type =
+      init && ts.isNewExpression(init)
+        ? name(init.expression)
+        : node.type && ts.isTypeReferenceNode(node.type)
+          ? name(node.type.typeName)
+          : ''
+    if (!type || !/^[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)?$/u.test(type)) return
+    if (!types.has(scope)) types.set(scope, new Map())
+    types.get(scope)!.set((property ? 'this.' : '') + node.name.text, type)
+  }
+  function instanceType(node: ts.PropertyAccessExpression) {
+    const object = node.expression
+    if (ts.isNewExpression(object)) return name(object.expression)
+    if (
+      !ts.isIdentifier(object) &&
+      !(ts.isPropertyAccessExpression(object) && object.expression.kind === ts.SyntaxKind.ThisKeyword)
+    )
+      return
+    const key = name(object)
+    for (let current: ts.Node | undefined = node.parent; current; current = current.parent) {
+      const type = types.get(current)?.get(key)
+      if (type) return type
+      if (locals.get(current)?.has(key) || (ts.isClassLike(current) && key.startsWith('this.'))) return
+    }
+  }
   const declare = (scope: ts.Node, id: ts.BindingName) => {
     if (ts.isIdentifier(id)) {
       if (!locals.has(scope)) locals.set(scope, new Set())
@@ -98,7 +191,13 @@ function parseScript(path: string, source: string, out: Parsed) {
     } else for (const el of id.elements) if (ts.isBindingElement(el)) declare(scope, el.name)
   }
   const scan = (node: ts.Node) => {
-    if (ts.isParameter(node)) declare(node.parent, node.name)
+    if (ts.isParameter(node)) {
+      declare(node.parent, node.name)
+      rememberType(node.parent, node)
+      if (ts.isConstructorDeclaration(node.parent) && ts.isParameterPropertyDeclaration(node, node.parent))
+        rememberType(node.parent.parent, node, true)
+    }
+    if (ts.isPropertyDeclaration(node)) rememberType(node.parent, node, true)
     if (
       (ts.isVariableDeclaration(node) && !(node.initializer && commonJs(node.initializer))) ||
       ts.isFunctionDeclaration(node) ||
@@ -123,6 +222,7 @@ function parseScript(path: string, source: string, out: Parsed) {
       )
         scope = scope.parent
       if (node.name && !ts.isSourceFile(scope)) declare(scope, node.name)
+      if (ts.isVariableDeclaration(node)) rememberType(scope, node)
     }
     ts.forEachChild(node, scan)
   }
@@ -132,12 +232,25 @@ function parseScript(path: string, source: string, out: Parsed) {
       if (locals.get(current)?.has(key)) return true
     return false
   }
+  const localName = (key: string) => (direct.has(key) ? key : (types.get(tree)?.get(key) ?? key))
   const exported = (value: ts.Expression, key: string) => {
-    if (ts.isIdentifier(value)) out.exports.set(key, value.text)
+    if (ts.isIdentifier(value)) out.exports.set(key, localName(value.text))
+    if (ts.isCallExpression(value) && direct.has(key)) out.exports.set(key, key)
+    // A default singleton has the methods of its class. It need not have a
+    // local variable name (export default new Registry()).
+    if (ts.isNewExpression(value) && ts.isIdentifier(value.expression))
+      out.exports.set(key, value.expression.text)
     if (ts.isObjectLiteralExpression(value) && key === 'default') {
       for (const prop of value.properties) {
         if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.initializer)) {
           out.exports.set('default.' + name(prop.name), prop.initializer.text)
+        } else if (
+          ts.isMethodDeclaration(prop) ||
+          ts.isShorthandPropertyAssignment(prop) ||
+          (ts.isPropertyAssignment(prop) &&
+            (ts.isArrowFunction(prop.initializer) || ts.isFunctionExpression(prop.initializer)))
+        ) {
+          out.exports.set('default.' + name(prop.name), name(prop.name))
         }
       }
     }
@@ -148,6 +261,21 @@ function parseScript(path: string, source: string, out: Parsed) {
     }
   }
   const walk = (node: ts.Node) => {
+    if ((ts.isFunctionExpression(node) || ts.isArrowFunction(node)) && aliases.has(node))
+      add(aliases.get(node)![0], node)
+    if (node.parent && ts.isSourceFile(node.parent) && ts.canHaveModifiers(node)) {
+      const mods = ts.getModifiers(node) ?? []
+      if (
+        mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) &&
+        !mods.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
+      ) {
+        if (ts.isVariableStatement(node)) {
+          for (const decl of node.declarationList.declarations)
+            if (ts.isIdentifier(decl.name)) out.exports.set(decl.name.text, localName(decl.name.text))
+        } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name)
+          out.exports.set(node.name.text, node.name.text)
+      }
+    }
     if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
       const clause = node.importClause
       const bindings: Usage['bindings'] = []
@@ -155,7 +283,7 @@ function parseScript(path: string, source: string, out: Parsed) {
       const group = clause?.namedBindings
       if (group && ts.isNamespaceImport(group)) bindings.push([group.name.text, '*'])
       else group?.elements.forEach((e) => bindings.push([e.name.text, (e.propertyName ?? e.name).text]))
-      addImport(node.moduleSpecifier.text, bindings)
+      addImport(node.moduleSpecifier.text, bindings, false, line(node.moduleSpecifier))
     }
     if (
       ts.isExportDeclaration(node) &&
@@ -203,7 +331,11 @@ function parseScript(path: string, source: string, out: Parsed) {
     )
       add(name(node.name) || 'default', node)
     if (ts.isConstructorDeclaration(node)) add('constructor', node)
-    if (ts.isClassDeclaration(node)) add(name(node.name) || 'default', node, 'class')
+    if (ts.isClassDeclaration(node)) {
+      add(name(node.name) || 'default', node, 'class')
+      const bases = node.heritageClauses?.flatMap((c) => c.types.map((t) => name(t.expression)))
+      if (node.name && bases?.length) (out.bases ??= new Map()).set(node.name.text, bases)
+    }
     if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isEnumDeclaration(node))
       add(name(node.name), node, 'type')
     if (ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) {
@@ -248,7 +380,18 @@ function parseScript(path: string, source: string, out: Parsed) {
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const callee = node.expression
       const arg = node.arguments?.[0]
-      if (
+      const type = ts.isPropertyAccessExpression(callee) ? instanceType(callee) : undefined
+      const owner = ts.findAncestor(node, ts.isFunctionLike)
+      const at = owner ? { owner: line(owner) } : {}
+      if (type && ts.isPropertyAccessExpression(callee)) {
+        out.calls.push({
+          name: callee.name.text,
+          receiver: type,
+          line: line(callee.name),
+          instance: true,
+          ...at,
+        })
+      } else if (
         (callee.kind === ts.SyntaxKind.ImportKeyword ||
           (ts.isIdentifier(callee) && callee.text === 'require')) &&
         arg &&
@@ -261,7 +404,7 @@ function parseScript(path: string, source: string, out: Parsed) {
         addImport(commonJs(callee)!, [[binding, 'default']])
         out.calls.push({ name: 'default', receiver: binding, line: line(node) })
       } else if (ts.isIdentifier(callee) && !shadowed(node, callee.text))
-        out.calls.push({ name: callee.text, receiver: '', line: line(node) })
+        out.calls.push({ name: callee.text, receiver: '', line: line(node), ...at })
       else if (
         ts.isPropertyAccessExpression(callee) &&
         ts.isIdentifier(callee.expression) &&
@@ -275,86 +418,27 @@ function parseScript(path: string, source: string, out: Parsed) {
             (fn === 'bind' && ts.isCallExpression(node.parent) && node.parent.expression === node))
         out.calls.push(
           invoked
-            ? { name: callee.expression.text, receiver: '', line: line(node) }
-            : { name: fn, receiver: callee.expression.text, line: line(node) },
+            ? { name: callee.expression.text, receiver: '', line: line(node), ...at }
+            : { name: fn, receiver: callee.expression.text, line: line(callee.name), ...at },
         )
+      } else if (
+        ts.isPropertyAccessExpression(callee) &&
+        ts.isPropertyAccessExpression(callee.expression) &&
+        ts.isIdentifier(callee.expression.expression) &&
+        namespaces.has(callee.expression.expression.text) &&
+        !shadowed(node, callee.expression.expression.text)
+      ) {
+        out.calls.push({
+          name: callee.name.text,
+          receiver: name(callee.expression),
+          line: line(callee.name),
+          ...at,
+        })
       }
     }
     ts.forEachChild(node, walk)
   }
   walk(tree)
-}
-
-function collectCalls(code: string, line: number, out: Parsed, skip?: string) {
-  for (const m of code.matchAll(/(?:\b([a-zA-Z_$][\w$]*)\s*(?:\.|::)\s*)?\b([A-Za-z_$][\w$]*)\s*\(/g)) {
-    if (m[2] !== skip && !/^(if|while|for|return|catch|switch)$/.test(m[2]))
-      out.calls.push({ receiver: m[1] || '', name: m[2], line })
-  }
-}
-
-function parsePython(source: string, out: Parsed) {
-  const lines = source
-    .replace(/("""|''')[\s\S]*?\1/g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/"(?:\\.|[^"\n])*"|'(?:\\.|[^'\n])*'|#[^\n]*/g, ' ')
-    .split('\n')
-  for (let i = 0; i < lines.length; i++) {
-    let code = lines[i].trim()
-    const def = /^(?:async\s+)?(def|class)\s+(\w+)/.exec(code)
-    if (def) out.outline.push({ name: def[2], line: i + 1, kind: def[1] === 'class' ? 'class' : 'function' })
-    if (/^(?:from|import)\s/.test(code)) {
-      while ((code.endsWith('\\') || (code.includes('(') && !code.includes(')'))) && i + 1 < lines.length)
-        code = code.replace(/\\$/, '') + ' ' + lines[++i].trim()
-      const from = /^(?:from\s+([\w.]+)\s+)?import\s+(.+)/.exec(code)
-      if (!from) continue
-      for (const part of from[2].replace(/[()]/g, '').split(',')) {
-        const [original, alias] = part.trim().split(/\s+as\s+/)
-        if (!original) continue
-        const mod = from[1]
-        out.imports.push({
-          spec: mod || original,
-          bindings: [[alias || original.split('.').at(-1)!, mod ? original : '*']],
-        })
-      }
-    } else collectCalls(code, i + 1, out, def?.[2])
-  }
-}
-
-// Conservative file-level hints for additional languages. No code in the source tree is executed.
-function parseCommon(source: string, out: Parsed) {
-  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, (s) => s.replace(/[^\n]/g, ' '))
-  const lines = stripped.split('\n')
-  for (let i = 0; i < lines.length; i++) {
-    const code = lines[i].trim().replace(/\/\/.*$/, '')
-    const inc =
-      /^(?:#\s*include|@(?:import|use|forward)|require(?:_relative)?|import|source)\s*[(]?\s*["'<]([^"'>]+)["'>]/.exec(
-        code,
-      )
-    const java = /^(?:import|using)\s+([\w.]+)\b/.exec(code)
-    const rust = /^(?:pub\s+)?(?:mod|use)\s+([\w:]+)/.exec(code)
-    if (inc) out.imports.push({ spec: inc[1], bindings: [] })
-    else if (java)
-      out.imports.push({ spec: java[1].replaceAll('.', '/'), bindings: [[java[1].split('.').at(-1)!, '*']] })
-    else if (rust) {
-      const parts = rust[1]
-        .replace(/^(?:crate|self)::/, '')
-        .split('::')
-        .filter(Boolean)
-      const fn = parts.length > 1 ? parts.pop()! : '*'
-      out.imports.push({ spec: parts.join('/'), bindings: [[fn === '*' ? parts.at(-1)! : fn, fn]] })
-    } else {
-      const match =
-        /\b(?:func(?:\s+\([^)]*\))?|def|fn|fun|function|sub|class|struct|interface|proc)\s+([A-Za-z_$][\w$]*)/.exec(
-          code,
-        ) ?? /^(?:[A-Za-z_$][\w$<>*:&]*\s+)+([\w$]+)\s*\([^;]*\)\s*(?:const\s*)?\{/.exec(code)
-      if (match)
-        out.outline.push({
-          name: match[1],
-          line: i + 1,
-          kind: /\b(class|struct|interface)\b/.test(code) ? 'class' : 'function',
-        })
-      collectCalls(code.replace(/"[^"]*"|'[^']*'/g, ''), i + 1, out, match?.[1])
-    }
-  }
 }
 
 type Resolved = Usage & { targets: string[] }
@@ -364,52 +448,39 @@ export function connect(
   parsed: Map<string, Parsed>,
   modules = new Map<string, string>(),
   alias?: PathResolver,
+  packages?: Packages,
 ) {
   const goLinks: Connection[] = []
   const business: BusinessLink[] = []
   const occurrences = new Map<string, DocumentContent['occurrences']>()
+  connectContracts(files, parsed, business)
   const goFiles = files.filter((f) => f.language === 'Go')
   if (goFiles.length) {
     connectGo(goFiles, parsed, modules, goLinks, occurrences, business)
-    connectContracts(files, parsed, business)
     files = files.filter((f) => f.language !== 'Go')
   }
-  const paths = new Set(files.map((f) => f.path))
+  const polyglot = connectModules(files, parsed, occurrences, packages)
+  const paths = new Map(files.map((file) => [file.path, file.language]))
+  files = files.filter(
+    (file) => scriptLang.has(file.language) || ['Thrift', 'Protobuf'].includes(file.language),
+  )
   const stems = new Map<string, string>()
-  const family = (lang: string) => (scriptLang.has(lang) ? 'script' : lang === 'Python' ? 'python' : 'other')
-  const suffixes = new Map<string, string | null>()
   const imports = new Map<string, Resolved[]>()
   const links = new Map<string, Connection>()
   for (const file of files) {
+    if (!scriptLang.has(file.language)) continue
     const stem = file.path.replace(/\.[^/.]+$/, '')
-    const index = family(file.language) + '\0' + stem
-    if (!stems.has(index) || /\.[jt]sx?$/.test(file.path)) stems.set(index, file.path)
-    const parts = stem.split('/')
-    for (let i = Math.max(0, parts.length - 6); i < parts.length; i++) {
-      const key = parts.slice(i).join('/')
-      suffixes.set(key, suffixes.has(key) ? null : file.path)
-    }
+    if (!stems.has(stem) || /\.[jt]sx?$/.test(file.path)) stems.set(stem, file.path)
   }
-  const lookupFor = (lang: string, key: string) => {
+  const lookup = (key: string) => {
     const clean = posix.normalize(key)
-    const group = family(lang)
-    if (
-      paths.has(clean) &&
-      (family(language(clean)!) === group ||
-        group === 'other' ||
-        (group === 'script' && ['CSS', 'Less', 'SCSS'].includes(language(clean)!)))
+    const lang = paths.get(clean)
+    if (lang && (scriptLang.has(lang) || ['CSS', 'Less', 'SCSS'].includes(lang))) return clean
+    return (
+      stems.get(clean) ?? stems.get(clean.replace(/\.(?:mjs|cjs|jsx|js)$/, '')) ?? stems.get(clean + '/index')
     )
-      return clean
-    const root = group + '\0' + clean
-    if (group === 'script')
-      return (
-        stems.get(root) ?? stems.get(root.replace(/\.(?:mjs|cjs|jsx|js)$/, '')) ?? stems.get(root + '/index')
-      )
-    if (group === 'python') return stems.get(root) ?? stems.get(root + '/__init__')
-    return stems.get(root) ?? stems.get(root + '/mod')
   }
   function resolve(file: SourceFile, usage: Usage): string[] {
-    const lookup = (key: string) => lookupFor(file.language, key)
     const spec = usage.spec,
       dir = folder(file.path)
     let target: string | undefined
@@ -425,25 +496,10 @@ export function connect(
           lookup(posix.join(root || '.', 'src', spec.slice(2))) ??
           lookup(posix.join(root || '.', spec.slice(2)))
       } else if (spec.startsWith('src/') || spec.startsWith('/')) target = lookup(spec.replace(/^\//, ''))
-    } else if (file.language === 'Python') {
-      const dots = spec.match(/^\.+/)?.[0].length ?? 0
-      const key = spec.slice(dots).replaceAll('.', '/')
-      const root = dots ? posix.join(dir, '../'.repeat(dots - 1), key) : key
-      const child = usage.bindings[0]?.[1]
-      if (child && child !== '*') target = lookup(posix.join(root, child))
-      target ??= lookup(root) ?? lookup('src/' + root) ?? lookup(posix.join(dir, key))
     } else if (file.language === 'Thrift' || file.language === 'Protobuf') {
       const rel = posix.join(dir, spec)
       target = paths.has(rel) ? rel : paths.has(spec) ? spec : undefined
-      if (target && language(target) !== file.language) return []
-    } else {
-      target =
-        lookup(posix.join(dir, spec)) ??
-        lookup(spec) ??
-        lookup('src/' + spec) ??
-        suffixes.get(spec) ??
-        suffixes.get(base(spec).replace(/\.[^.]+$/, '')) ??
-        undefined
+      if (target && paths.get(target) !== file.language) return []
     }
     return target && target !== file.path ? [target] : []
   }
@@ -451,10 +507,7 @@ export function connect(
   const link = (from: string, to: string, kind: Connection['kind'], name: string) => {
     if (from === to) return
     const key = from + '\0' + to + '\0' + kind
-    if (!links.has(key)) {
-      const hint = kind === 'call' && !scriptLang.has(language(from)!)
-      links.set(key, { from, to, kind, names: [], ...(hint ? { inferred: true } : {}) })
-    }
+    if (!links.has(key)) links.set(key, { from, to, kind, names: [] })
     const names = links.get(key)!.names
     if (name && !names.includes(name)) names.push(name)
     return links.get(key)
@@ -464,8 +517,30 @@ export function connect(
     imports.set(f.path, list)
     for (const item of list) for (const target of item.targets) link(f.path, target, 'import', item.spec)
   }
-  const symbols = new Map(files.map((f) => [f.path, new Set(parsed.get(f.path)!.outline.map((o) => o.name))]))
-  const hasName = (path: string, name: string) => symbols.get(path)?.has(name)
+  // A class method never makes a same-named top-level export ambiguous.
+  // For overloads, prefer the declaration with a body to its signatures.
+  const symbols = new Map<string, OutlineItem[]>()
+  const symbolKey = (path: string, name: string, receiver = '') => path + '\0' + receiver + '\0' + name
+  const bodies = new Set<string>()
+  for (const file of files) {
+    const info = parsed.get(file.path)!
+    info.outline.forEach((item, i) => {
+      if (info.nested?.has(i)) return
+      const key = symbolKey(file.path, item.name, item.receiver)
+      const prototype = info.prototypes?.has(i)
+      if (prototype && bodies.has(key)) return
+      if (!prototype && !bodies.has(key)) {
+        bodies.add(key)
+        symbols.set(key, [])
+      }
+      if (!symbols.has(key)) symbols.set(key, [])
+      symbols.get(key)!.push(item)
+    })
+    for (const [binding, index] of info.returned ?? [])
+      symbols.set(symbolKey(file.path, binding), [info.outline[index]])
+  }
+  const find = (path: string, member: string, receiver = '') =>
+    symbols.get(symbolKey(path, member, receiver)) ?? []
   function forwarded(
     path: string,
     member: string,
@@ -474,17 +549,33 @@ export function connect(
     const marker = path + '\0' + member
     if (visited.size > 24 || visited.has(marker)) return
     visited.add(marker)
-    const symbol = parsed.get(path)?.exports.get(member) ?? member
-    if (hasName(path, symbol)) return { path, symbol }
-    for (const item of imports.get(path) ?? []) {
-      if (!item.reexport) continue
-      const exported = item.bindings.find(([name]) => name === member)
-      if (!exported && (item.bindings.length || member === 'default')) continue
+    const info = parsed.get(path)!
+    const local = info.exports.get(member)
+    const symbol = local ?? member
+    if ((!info.esModule || local) && find(path, symbol).length) return { path, symbol }
+    // An explicit re-export wins over stars. Two different providers of a
+    // wildcard name are ambiguous, independent of the order in the source.
+    const refs = imports.get(path) ?? []
+    const named = refs.filter(
+      (item) =>
+        item.reexport &&
+        (item.targets.length || !item.spec.startsWith('.')) &&
+        item.bindings.some(([key]) => key === member),
+    )
+    const candidates = named.length
+      ? named
+      : refs.filter((item) => item.reexport && !item.bindings.length && member !== 'default')
+    let match: { path: string; symbol: string } | undefined
+    for (const item of candidates) {
+      const exported = item.bindings.find(([key]) => key === member)
       for (const target of item.targets) {
         const actual = forwarded(target, exported?.[1] ?? member, visited)
-        if (actual) return actual
+        if (!actual) continue
+        if (match && (actual.path !== match.path || actual.symbol !== match.symbol)) return
+        match = actual
       }
     }
+    return match
   }
 
   for (const f of files) {
@@ -492,53 +583,70 @@ export function connect(
     const entries: DocumentContent['occurrences'] = []
     occurrences.set(f.path, entries)
     const bound = new Map<string, { targets: string[]; imported: string }>()
-    const wildcard = new Set<string>()
     for (const item of imports.get(f.path)!) {
       if (item.reexport) continue
       for (const [key, imported] of item.bindings) bound.set(key, { targets: item.targets, imported })
-      if (!scriptLang.has(f.language) && (!item.bindings.length || item.bindings[0]?.[0] === '*'))
-        item.targets.forEach((t) => wildcard.add(t))
     }
-    for (const { name, receiver, line } of calls) {
-      const binding = bound.get(receiver || name)
-      const imported =
-        !receiver && binding && !['default', '*'].includes(binding.imported) ? binding.imported : name
+    for (const { name, receiver, line, owner, instance } of calls) {
+      const [alias, qualifiedClass] = receiver.split('.')
+      const binding = bound.get(alias || name)
+      if (!binding) continue
+      const imported = !receiver && !['default', '*'].includes(binding.imported) ? binding.imported : name
       let member = imported
       let target: string | undefined
-      if (binding) {
-        for (const candidate of binding.targets) {
-          const direct = !receiver && ['default', '*'].includes(binding.imported)
-          const property =
-            receiver &&
-            binding.imported === 'default' &&
-            parsed.get(candidate)?.exports.get('default.' + name)
-          const definition =
-            (direct && forwarded(candidate, 'default')) || forwarded(candidate, property || imported)
-          if (definition) {
-            target = definition.path
-            member = definition.symbol
-            break
+      let type: string | undefined
+      for (const candidate of binding.targets) {
+        const objectName = binding.imported === '*' ? qualifiedClass : binding.imported
+        if (receiver && objectName) {
+          const object = forwarded(candidate, objectName)
+          if (object && find(object.path, object.symbol).some((item) => item.kind === 'class')) {
+            if (find(object.path, name, object.symbol).length) {
+              target = object.path
+              type = object.symbol
+              member = name
+              break
+            }
+            continue
           }
         }
-        if (!target && binding.targets.length === 1 && !scriptLang.has(f.language))
-          target = binding.targets[0]
-      } else if (!receiver && !hasName(f.path, name) && wildcard.size) {
-        const from = [...wildcard].filter((p) => hasName(p, name))
-        if (from.length === 1) target = from[0]
+        // A statically typed instance must not fall back to some unrelated
+        // exported function if its method was not found.
+        if (instance || qualifiedClass) continue
+        const direct = !receiver && ['default', '*'].includes(binding.imported)
+        const property =
+          receiver && binding.imported === 'default' && parsed.get(candidate)?.exports.has('default.' + name)
+            ? 'default.' + name
+            : undefined
+        const definition =
+          (direct && forwarded(candidate, 'default')) || forwarded(candidate, property || imported)
+        if (definition) {
+          target = definition.path
+          member = definition.symbol
+          break
+        }
       }
       if (target && target !== f.path) {
         const road = link(f.path, target, 'call', member)
-        const declarations = parsed.get(target)?.outline.filter((o) => o.name === member) ?? []
-        const targetLine =
-          declarations.length === 1 && scriptLang.has(f.language) ? declarations[0].line : undefined
+        const declarations = find(target, member, type)
+        const targetLine = declarations.length === 1 ? declarations[0].line : undefined
+        const typed = type ? { receiver: type } : {}
         if (road && targetLine) {
           road.declarations ??= []
-          if (!road.declarations.some((d) => d.name === member))
-            road.declarations.push({ name: member, line: targetLine })
+          if (
+            !road.declarations.some((d) => d.name === member && d.line === targetLine && d.receiver === type)
+          )
+            road.declarations.push({ name: member, line: targetLine, ...typed })
         }
-        entries.push({ target, name: member, line, ...(targetLine ? { targetLine } : {}) })
+        entries.push({
+          target,
+          name: member,
+          line,
+          ...typed,
+          ...(targetLine ? { targetLine } : {}),
+          ...(owner ? { owner } : {}),
+        })
       }
     }
   }
-  return { links: [...goLinks, ...links.values()], occurrences, business }
+  return { links: [...goLinks, ...links.values(), ...polyglot], occurrences, business }
 }

@@ -468,6 +468,27 @@ test('parallel scrubbing and opening a building preserve each requested commit',
   )
   assert.equal(frames[2], frames[4])
   const release = frames[2]
+  // Chart.js 4.4.0 has both default-exported singletons and a typed
+  // controller argument in the color plugin. Keep all of their actual jumps.
+  for (const [from, to, member] of [
+    ['src/core/core.animations.js', 'src/core/core.animator.js', 'add'],
+    ['src/core/core.controller.js', 'src/core/core.registry.js', 'getController'],
+    ['src/core/core.controller.js', 'src/core/core.animator.js', 'listen'],
+    ['src/core/core.plugins.js', 'src/core/core.registry.js', 'getPlugin'],
+    ['src/core/core.typedRegistry.js', 'src/core/core.defaults.js', 'set'],
+  ]) {
+    const road = release.links.find((l) => l.from === from && l.to === to && l.kind === 'call')
+    assert.ok(
+      road?.declarations?.some((d) => d.name === member && d.line && d.callLine),
+      from + ' → ' + member,
+    )
+  }
+  const color = (await city.source(2802, 'src/plugins/plugin.colors.ts')).occurrences.find(
+    (o) => o.name === 'getDatasetMeta',
+  )
+  assert.equal(color?.target, 'src/core/core.controller.js')
+  assert.equal(color?.line, 58)
+  assert.equal(color?.targetLine, 852)
   const changes = city.fileHistory('src/core/core.controller.js')
   assert.deepEqual(changes[0], { index: 183, kind: 'add' })
   assert.deepEqual(changes.at(-1), { index: 3208, kind: 'edit' })
