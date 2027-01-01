@@ -1,3 +1,4 @@
+import { revisionLabel } from '../../shared/model.ts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, CodeXml, ArrowRight, DoorOpen, List, ArrowUpRight } from 'lucide-react'
 import { base, type Excerpt } from '../../shared/model.ts'
@@ -257,7 +258,7 @@ export function CallDetails({
             ))}
           </div>
           <small>
-            {view.revision.branch}　·　{view.revision.commits[view.frame.index].id.slice(0, 7)}
+            {view.revision.branch}　·　{revisionLabel(view.revision.commits[view.frame.index].id)}
             　·　只读源码节选
           </small>
         </Dialog>

@@ -10,6 +10,7 @@ import {
   FileCode2,
   Folder,
   Route,
+  Network,
   TrainFront,
   X,
 } from 'lucide-react'
@@ -63,6 +64,7 @@ export function Inspector({
   trace,
   follow,
   routes,
+  functions,
   close,
   enter,
   focus,
@@ -75,6 +77,7 @@ export function Inspector({
   trace: (path: string | null) => void
   follow: (link: Connection) => void
   routes: () => void
+  functions: () => void
   close: () => void
   enter: () => void
   time: number
@@ -166,6 +169,9 @@ export function Inspector({
           {expanded ? '收起' : '关联 ' + linked.length}
           <ChevronUp size={16} />
         </button>
+        <IconButton label="函数关系" onClick={functions}>
+          <Network size={18} />
+        </IconButton>
         <IconButton label="业务路线" onClick={routes}>
           <Route size={18} />
         </IconButton>

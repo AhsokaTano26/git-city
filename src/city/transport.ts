@@ -16,7 +16,7 @@ export interface Layers {
 }
 
 export interface Route {
-  link: Connection
+  link: Connection & { tint?: string }
   points: Point[]
   style: number
 }
@@ -245,19 +245,21 @@ export function trafficOverlay(
     for (const [index, route] of selected.entries()) {
       const { points } = route
       const outward = !focus || route.link.from === focus
-      const color = metro
-        ? focus
-          ? outward
-            ? '#58e2dd'
-            : '#f39db1'
-          : layers.all
-            ? palette[route.style].dot
-            : ['#80dbd3', '#e58275', '#91b9eb', '#9dc98c', '#d9addd'][index % 5]
-        : focus
-          ? outward
-            ? '#ffac12'
-            : '#ff6240'
-          : '#ffbf61'
+      const color =
+        route.link.tint ??
+        (metro
+          ? focus
+            ? outward
+              ? '#58e2dd'
+              : '#f39db1'
+            : layers.all
+              ? palette[route.style].dot
+              : ['#80dbd3', '#e58275', '#91b9eb', '#9dc98c', '#d9addd'][index % 5]
+          : focus
+            ? outward
+              ? '#ffac12'
+              : '#ff6240'
+            : '#ffbf61')
       // Normal mode projects the subway onto the road. The cutaway shows the same
       // route below grade, offset from the centre lane, with vertical shafts to its stops.
       const y = metro ? (xray ? -0.88 : 0.236) + (index % 5) * 0.004 : focus || layers.all ? 0.154 : 0.04

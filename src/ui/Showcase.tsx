@@ -1,3 +1,4 @@
+import { revisionLabel } from '../../shared/model.ts'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, List, Pause, Play, RotateCcw, ArrowRight, ArrowLeft } from 'lucide-react'
 import type { RepositoryState } from '../client.ts'
@@ -64,7 +65,7 @@ function ChapterBar({
           const commit = commits[c.index]
           const mark = describeChapter(c, commit).title
           const stamp = date(commit.time)
-          const suffix = stamp + '　' + mark + '　' + commit.id.slice(0, 7)
+          const suffix = stamp + '　' + mark + '　' + revisionLabel(commit.id)
           return (
             <button
               key={c.index}
@@ -275,7 +276,7 @@ export function Showcase({ engine, app, stage, read, history, changes, compare, 
               #{frame.index + 1}
             </button>
             <button className="show-sha" onClick={changes} disabled={pending} title={commit.message}>
-              {commit.id.slice(0, 7)}
+              {revisionLabel(commit.id)}
             </button>
           </div>
           {chapter && words ? (

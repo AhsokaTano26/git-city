@@ -305,6 +305,9 @@ export class Engine {
           f.ghost === snapshot.files[i].ghost &&
           f.hash === snapshot.files[i].hash &&
           f.parcel?.born === snapshot.files[i].parcel?.born &&
+          f.parcel?.i === snapshot.files[i].parcel?.i &&
+          f.parcel?.j === snapshot.files[i].parcel?.j &&
+          f.parcel?.lot === snapshot.files[i].parcel?.lot &&
           f.entry === snapshot.files[i].entry,
       )
     )
@@ -682,7 +685,7 @@ export class Engine {
     for (const { node } of this.stops) node.remove()
     this.stops = []
     const route = this.overlay?.route
-    if (!route?.length) return
+    if (!route?.length || this.overlay?.network) return
     const sequence = [route[0].from, ...route.map((h) => h.to)]
     for (const [i, path] of sequence.entries()) {
       const anchor = this.plan.sites.get(path)

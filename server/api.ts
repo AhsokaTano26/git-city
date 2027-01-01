@@ -7,6 +7,7 @@ import { demoProject, demoStart } from './demo.ts'
 import { localProject, UserError } from './git.ts'
 import type { OpenOptions } from '../shared/model.ts'
 import { Review } from './review.ts'
+import { Workspace } from './workspace.ts'
 import type { Endpoint, Period } from '../shared/review.ts'
 
 interface Input extends OpenOptions {
@@ -41,6 +42,7 @@ async function readRequest(req: IncomingMessage): Promise<Input> {
   for (const key of ['index', 'offset', 'line'])
     if (data[key] !== undefined && (!Number.isSafeInteger(data[key]) || data[key] < 0))
       throw new UserError('索引无效。')
+  if (data.live !== undefined && typeof data.live !== 'boolean') throw new UserError('参数格式不正确。')
   if (data.includeMerged !== undefined && typeof data.includeMerged !== 'boolean')
     throw new UserError('参数格式不正确。')
   if (data.period !== undefined && ![0, 30, 90].includes(data.period)) throw new UserError('统计范围无效。')
@@ -52,6 +54,19 @@ async function readRequest(req: IncomingMessage): Promise<Input> {
 export function api(initialPath?: string) {
   const sessions = new Map<string, City>()
   const reviews = new WeakMap<City, Review>()
+  const previews = new WeakMap<City, Workspace>()
+  function register(city: City, workspace?: Workspace) {
+    if (sessions.has(city.revision.session)) return
+    if (workspace) {
+      previews.set(city, workspace)
+      // A busy editor must not evict all the other tabs' sessions.
+      const previous = [...sessions].filter(([, other]) => previews.get(other) === workspace)
+      if (previous.length >= 2) sessions.delete(previous[0][0])
+    }
+    reviews.set(city, new Review(city))
+    if (sessions.size >= 6) sessions.delete(sessions.keys().next().value!)
+    sessions.set(city.revision.session, city)
+  }
   function getSession(id?: string) {
     const city = id && sessions.get(id)
     if (!city) throw new UserError('仓库会话已过期，请重新打开仓库。')
@@ -72,23 +87,36 @@ export function api(initialPath?: string) {
     }
     if (url === '/api/open') {
       const path = data.path ?? initialPath
-      const previous = data.session ? getSession(data.session) : undefined
+      const source = data.session ? getSession(data.session) : undefined
+      const previous = source && (previews.get(source)?.base ?? source)
       const project = previous
         ? previous.project
         : data.demo || path === undefined
           ? await demoProject()
           : await localProject(path, data.scope)
-      const city = await City.open(project, data.branch, data.theme ?? previous?.revision.theme, data.anchor)
+      const branch = data.branch ?? project.current
+      const theme = data.theme ?? previous?.revision.theme
+      const reuse =
+        previous &&
+        !data.anchor &&
+        !previous.revision.anchor &&
+        branch === previous.revision.branch &&
+        theme === previous.revision.theme
+      const base = reuse ? previous : await City.open(project, branch, theme, data.anchor)
+      const workspace = data.live ? new Workspace(base) : undefined
+      const city = workspace ? await workspace.refresh() : base
       const revision = city.revision
       // Open the built-in tour at the 4.4.0 release, with room to explore in both directions.
       const tour = revision.demo && !data.branch ? revision.commits.findIndex((c) => c.id === demoStart) : -1
-      const requested = data.commit ? revision.commits.findIndex((c) => c.id === data.commit) : -1
+      const requested = data.commit
+        ? revision.commits.findIndex(
+            (c) => c.id === data.commit || (c.preview && data.commit!.startsWith(c.preview + '-')),
+          )
+        : -1
       const frame = await city.frame(
         requested >= 0 ? requested : tour >= 0 ? tour : revision.commits.length - 1,
       )
-      reviews.set(city, new Review(city))
-      if (sessions.size >= 6) sessions.delete(sessions.keys().next().value!)
-      sessions.set(revision.session, city)
+      register(city, workspace)
       return {
         revision,
         frame,
@@ -96,6 +124,17 @@ export function api(initialPath?: string) {
       }
     }
     const city = getSession(data.session)
+    if (url === '/api/workspace') {
+      const workspace = previews.get(city)
+      const role = city.revision.commits[data.index ?? -1]?.preview
+      if (!workspace || !role) throw new UserError('请先进入暂存区或工作区。')
+      const next = await workspace.refresh()
+      if (next === city) return { unchanged: true }
+      const revision = next.revision
+      const frame = await next.frame(revision.commits.length - (role === 'index' ? 2 : 1))
+      register(next, workspace)
+      return { revision, frame }
+    }
     const review = reviews.get(city)!
     if (url === '/api/versions')
       return (await review.branch(data.branch ?? city.revision.branch, data.anchor)).revision.commits

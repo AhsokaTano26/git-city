@@ -1,3 +1,4 @@
+import { revisionLabel } from '../../shared/model.ts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
@@ -94,7 +95,9 @@ export function RepoDialog({
             <option value="harbor">江港 · 校园服务</option>
           </select>
         </div>
-        <p>只读取本地 Git 已提交的版本。不会上传源码、切换工作区或运行仓库中的程序。</p>
+        <p>
+          默认读取本地提交历史。在地图下方可另行开启工作区预览。不会上传源码、切换分支或运行仓库中的程序。
+        </p>
         {app.error && (
           <p role="alert" className="error-text">
             {app.error}
@@ -347,7 +350,7 @@ export function CommitDialog({ app, close }: { app: RepositoryState; close: () =
       </div>
       <nav className="log-tools">
         <button onClick={() => enter(0)}>首次提交</button>
-        <button onClick={() => enter(commits.length - 1)}>最新提交</button>
+        <button onClick={() => enter(commits.length - (commits.at(-1)?.preview ? 3 : 1))}>最新提交</button>
         <label>
           <input type="checkbox" checked={showChanges} onChange={() => setShowChanges(!showChanges)} />
           仅源码变更
@@ -370,7 +373,7 @@ export function CommitDialog({ app, close }: { app: RepositoryState; close: () =
             <span>
               <b>{c.message || '（无提交说明）'}</b>
               <small>
-                {c.id.slice(0, 7)} · {date(c.time)} · {c.author}
+                {revisionLabel(c.id)} · {date(c.time)} · {c.author}
               </small>
             </span>
             <span className="diff" title="新建 / 修改 / 拆除">
@@ -413,7 +416,7 @@ export function ChangeDialog({
       <div className="change-heading">
         <b>{commit.message}</b>
         <p>
-          {date(commit.time, true)} UTC · {commit.author} · {commit.id.slice(0, 7)}
+          {date(commit.time, true)} UTC · {commit.author} · {revisionLabel(commit.id)}
         </p>
       </div>
       <div className="change-actions">
@@ -455,7 +458,7 @@ export function ChangeDialog({
             <ChevronRight size={16} />
           </button>
         ))}
-        {!frame.edits.length && !commit.configs?.length && <p>这次提交没有改变当前范围内的源码建筑。</p>}
+        {!frame.edits.length && !commit.configs?.length && <p>当前范围内的源码建筑没有变化。</p>}
       </div>
       {removed && <p>选择已拆除的建筑，会跳到删除前的提交并定位原文件。</p>}
       <button title="浏览全部提交" className="minor" onClick={history}>
@@ -529,6 +532,20 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
           版」可在同一位置观察变化。点变更清单里的文件查看逐行差异，点左侧行号读 A 版，右侧行号读 B
           版。合并提交可从变更面板展开，离线包仅含主线。
         </p>
+        <p>
+          在「影响」里回溯上游调用者和关联测试。展开文件可按 A、B
+          版查看证据。「连线」按调用位置统计增减，也能发现同一对建筑间的方法替换。结果来自静态分析。
+        </p>
+        {(revision.canPreview || revision.workspace) && (
+          <>
+            <h3>工作区预览</h3>
+            <p>
+              点时间轴的文件夹图标开启预览。选择
+              HEAD、暂存区或工作区，查看本地改动。停在后两个版本时自动刷新，也可以手动暂停。未被 Git
+              忽略的新源码会一起显示。
+            </p>
+          </>
+        )}
         <h3>城市分析</h3>
         <dl>
           <dt>行政区</dt>
@@ -536,6 +553,10 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
           <dt>业务路线</dt>
           <dd>
             搜方法名，按站点编号跟随路线。点行号直达声明或调用处。「两点寻路」按方向查找文件间的连接。推断关系可能与实际运行不同。
+          </dd>
+          <dt>函数关系</dt>
+          <dd>
+            按路径、函数名或类型搜索。点调用者和目标继续追踪，点行号阅读源码。可沿上游查看一至五层内的关联文件和测试。
           </dd>
           <dt>城市健康</dt>
           <dd>
@@ -548,7 +569,8 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
         <h3>当前数据</h3>
         <p>
           {revision.name} · {revision.branch} · {revision.scope || '整个仓库'} ·{' '}
-          {revision.commits.length.toLocaleString()} 次提交{revision.shallow ? '（浅克隆，仅本地历史）' : ''}
+          {(revision.commits.length - (revision.workspace ? 2 : 0)).toLocaleString()} 次提交
+          {revision.shallow ? '（浅克隆，仅本地历史）' : ''}
           。时间按 UTC 显示。当前主题为
           {directory(frame.files, frame.theme).theme === 'harbor' ? '江港 · 校园服务' : '通用城市'}。
           {frame.excludedGenerated > 0

@@ -36,6 +36,7 @@ export function useRepository() {
   const [opening, setOpening] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(saved?.speed ?? 1)
+  const [paused, pause] = useState(saved?.paused ?? false)
   const [skip, setSkip] = useState(saved?.skip ?? true)
   const openId = useRef(0)
   const frames = useRef(new Map<number, Snapshot>())
@@ -58,7 +59,18 @@ export function useRepository() {
         if (openId.current !== id) return false
         frames.current = new Map([[response.frame.index, response.frame]])
         newest.current = response.frame.index
-        if (options.commit && response.revision.commits[response.frame.index].id !== options.commit) {
+        if (!options.live) pause(false)
+        const selected = response.revision.commits[response.frame.index]
+        if (options.commit && selected.id !== options.commit && selected.preview) {
+          // A previous diff may point at a working file which has since disappeared.
+          if (restore.current)
+            restore.current = {
+              ...restore.current,
+              review: restore.current.review ?? restore.current.fromDiff,
+              reading: undefined,
+              fromDiff: undefined,
+            }
+        } else if (options.commit && selected.id !== options.commit) {
           restore.current = undefined
           setError('原提交已不在时间轴上，已打开此分支的最新版本。')
         }
@@ -239,7 +251,19 @@ export function useRepository() {
     return () => clearTimeout(timer)
   }, [goal, displayed, playing, revision, speed, skip, presentation])
 
+  const replacePreview = useCallback((next: View) => {
+    pull.current?.abort()
+    setLoadingFrame(false)
+    const index = next.frame.index
+    frames.current = new Map([[index, next.frame]])
+    newest.current = index
+    setGoal(index)
+    setView(next)
+  }, [])
   return {
+    paused,
+    pause,
+    replacePreview,
     restore,
     presentation,
     present,

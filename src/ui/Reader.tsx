@@ -1,3 +1,4 @@
+import { revisionLabel } from '../../shared/model.ts'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Reading } from '../session.ts'
 import {
@@ -298,12 +299,12 @@ export default function Reader({
             </span>
             <span className="read-revision">
               <GitBranch size={18} />
-              {commit.id.slice(0, 7)}
+              {revisionLabel(commit.id)}
             </span>
             <div className="reader-tools">
               {frame.index > 0 && (
                 <IconButton
-                  label="与上一提交比较"
+                  label={commit.preview ? '与上一版本比较' : '与上一提交比较'}
                   disabled={pending}
                   onClick={() => compare({ index: frame.index, path })}
                 >
@@ -521,7 +522,7 @@ export default function Reader({
                   position={serial}
                 />
               ) : (
-                <p>{fail || '正在读取提交中的源码…'}</p>
+                <p>{fail || '正在读取源码…'}</p>
               )}
             </main>
           </div>

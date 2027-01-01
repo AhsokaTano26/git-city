@@ -1,3 +1,4 @@
+import { revisionLabel } from '../../shared/model.ts'
 import { useEffect, useRef, useState } from 'react'
 import { FileDiff } from 'lucide-react'
 import { IconButton } from './Primitives.tsx'
@@ -85,7 +86,7 @@ export function FileHistory({
                   <strong className={'edit-' + kind}>
                     {{ add: '新建', edit: '修改', remove: '拆除', rename: '迁址' }[kind]}
                   </strong>
-                  {date(commit.time)}　{commit.id.slice(0, 7)}
+                  {date(commit.time)}　{revisionLabel(commit.id)}
                 </small>
                 <b>{commit.message || '（无提交说明）'}</b>
                 {oldPath && (
@@ -97,7 +98,7 @@ export function FileHistory({
             </button>
             {index > 0 && (
               <IconButton
-                label={'查看差异 ' + commit.id.slice(0, 7)}
+                label={'查看差异 ' + revisionLabel(commit.id)}
                 disabled={pending}
                 onClick={() => compare(item)}
               >

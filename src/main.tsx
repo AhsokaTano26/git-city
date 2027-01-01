@@ -28,7 +28,8 @@ import { base, folder } from '../shared/model.ts'
 import { Engine } from './city/engine.ts'
 import { directory } from './city/roles.ts'
 import type { Layers } from './city/transport.ts'
-import { useRepository } from './client.ts'
+import { useRepository, type View } from './client.ts'
+import { WorkspaceDialog, useLivePreview } from './ui/Workspace.tsx'
 import { Timeline } from './ui/Timeline.tsx'
 import { IconButton } from './ui/Primitives.tsx'
 import { BranchDialog, ChangeDialog, CommitDialog, Help, RepoDialog, SearchDialog } from './ui/Dialogs.tsx'
@@ -37,7 +38,7 @@ import { MapControls, Walker } from './ui/MapControls.tsx'
 import { Catalog } from './ui/Catalog.tsx'
 import { remember, waypoint, type Reading, type StudyState, type ReviewState } from './session.ts'
 import { Study } from './ui/Study.tsx'
-import { ReviewMode, MergeDialog, previousPair, type MapPick } from './ui/Review.tsx'
+import { ReviewMode, MergeDialog, previousPair, pointAt, type MapPick } from './ui/Review.tsx'
 import type { ComparisonRequest, Endpoint } from '../shared/review.ts'
 import './style.css'
 import './ui/review.css'
@@ -50,6 +51,7 @@ const Reader = lazy(() => import('./ui/Reader.tsx'))
 type Popup =
   | 'destination'
   | 'repo'
+  | 'workspace'
   | 'branch'
   | 'search'
   | 'places'
@@ -74,6 +76,7 @@ function App() {
   const [comparison, review] = useState<ReviewState>()
   const activeReview = useRef<ReviewState | undefined>(undefined)
   const fromDiff = useRef<ReviewState | undefined>(undefined)
+  const frozenPreview = useRef<View | undefined>(undefined)
   const [lineVisit, setLineVisit] = useState<{ ref: Endpoint; target: Reading; origin: ReviewState }>()
   const reportReview = useCallback((state: ReviewState) => {
     activeReview.current = state
@@ -109,6 +112,10 @@ function App() {
   const guide = useMemo(() => frame && directory(frame.files, frame.theme), [frame])
   const file = frame?.files.find((f) => f.path === selected)
   const stage = app.presentation
+  const live = useLivePreview(
+    app,
+    !!(stage || popup || comparison || inside || entering || lineVisit || walking),
+  )
   const panel = !!((file && !stage) || district || study)
   const hasCalls = frame?.links.some((l) => l.kind === 'call')
   const lastStory = useRef<Story | undefined>(undefined)
@@ -175,7 +182,15 @@ function App() {
         if (path) setStudy({ ...study, nav: waypoint(study.nav, path) })
         return
       }
-      setStudy({ ...study, path: path ?? undefined, route: undefined, area: undefined })
+      setStudy({
+        ...study,
+        path: path ?? undefined,
+        route: undefined,
+        area: undefined,
+        symbol: undefined,
+        functionQuery: '',
+        functionTrail: undefined,
+      })
       if (focus && path) engine?.locate(path)
       return
     }
@@ -225,8 +240,31 @@ function App() {
     if (fromDiff.current) {
       setPick(undefined)
       closePanel()
-      review(fromDiff.current)
+      const { returnPreview, ...origin } = fromDiff.current
+      const frozen = frozenPreview.current
       fromDiff.current = undefined
+      frozenPreview.current = undefined
+      if (returnPreview && revision) {
+        const resume = () => {
+          app.pause(returnPreview.paused)
+          review(origin)
+        }
+        if (frozen) {
+          app.replacePreview(frozen)
+          resume()
+        } else {
+          // After reloading a reader on another branch, reacquire the local
+          // snapshot. No session IDs, sources or diffs go to sessionStorage.
+          void submit({
+            session: revision.session,
+            branch: returnPreview.branch,
+            commit: returnPreview.commit,
+            live: true,
+          }).then((ok) => {
+            if (ok) resume()
+          })
+        }
+      } else review(origin)
     }
   }
   const submit = async (options: OpenOptions) => {
@@ -245,7 +283,7 @@ function App() {
     }
     return false
   }
-  const compare = (pair?: ComparisonRequest) => {
+  const compare = (pair?: ComparisonRequest, side?: ReviewState['side']) => {
     if (!view) return
     closePopup()
     closePanel()
@@ -253,7 +291,7 @@ function App() {
     setPlaying(false)
     setPick(undefined)
     if (app.goal !== view.frame.index) app.seek(view.frame.index)
-    review({ request: pair ?? previousPair(view) })
+    review({ request: pair ?? previousPair(view), side })
   }
   const visit = async (ref: Endpoint, target?: Reading) => {
     if (!view) return
@@ -275,8 +313,29 @@ function App() {
       }
     }
     closePopup()
-    if (await submit({ session: revision.session, branch: ref.branch, anchor: ref.anchor, commit: ref.id }))
+    if (
+      await submit({
+        session: revision.session,
+        branch: ref.branch,
+        anchor: ref.anchor,
+        commit: ref.id,
+        live: /^(index|worktree)-/.test(ref.id),
+      })
+    ) {
+      if (
+        pending &&
+        revision.workspace &&
+        Object.values(pending.origin.request).some((p) => /^(index|worktree)-/.test(p.id))
+      ) {
+        frozenPreview.current = view
+        pending.origin.returnPreview = {
+          branch: revision.branch,
+          commit: revision.commits[frame.index].id,
+          paused: app.paused,
+        }
+      }
       setLineVisit(pending)
+    }
   }
   const openDistrict = (name: string) => {
     if (study || comparison) return
@@ -326,7 +385,7 @@ function App() {
 
   useLayoutEffect(() => {
     if (engine && frame && revision) {
-      engine.setFrame(revision.session, frame, revision.commits[frame.index].time)
+      engine.setFrame(revision.workspace ?? revision.session, frame, revision.commits[frame.index].time)
       if (study && !frame.files.length) setStudy(undefined)
       if (view?.initialPath) setLocalPath(view.initialPath)
       const saved = app.restore.current
@@ -396,6 +455,7 @@ function App() {
           branch: revision.branch,
           anchor: revision.anchor,
           commit: revision.commits[frame.index].id,
+          live: !!revision.workspace,
         },
         selected: selected ?? undefined,
         destination: walking ? destination : undefined,
@@ -406,6 +466,7 @@ function App() {
         district: district ?? undefined,
         speed: app.speed,
         skip: app.skip,
+        paused: app.paused,
         reading: inside || entering ? reading.current : undefined,
         fromDiff: inside || entering ? fromDiff.current : undefined,
         review: comparison
@@ -435,6 +496,7 @@ function App() {
     destination,
     app.speed,
     app.skip,
+    app.paused,
   ])
   useLayoutEffect(() => {
     if (!engine || !file || study || stage || walking || comparison) return
@@ -663,9 +725,9 @@ function App() {
                   <button
                     className="map-action action-study"
                     aria-label="城市分析"
-                    title="行政区、业务路线与城市健康"
+                    title="行政区、业务路线、函数关系与城市健康"
                     aria-expanded={!!study}
-                    disabled={!frame.files.length}
+                    disabled={!frame.files.length || frame.index !== app.goal || opening}
                     onClick={() => (study ? closePanel() : explore('areas', selected ?? undefined))}
                   >
                     <ChartNoAxesCombined size={17} />
@@ -674,7 +736,8 @@ function App() {
                   <button
                     className="map-action action-compare"
                     aria-label="版本对比"
-                    title="版本对比"
+                    disabled={frame.index !== app.goal || opening}
+                    title={frame.index !== app.goal ? '正在切换版本…' : '版本对比'}
                     onClick={() => compare()}
                   >
                     <GitCompareArrows size={17} />
@@ -822,6 +885,7 @@ function App() {
                 trace={setTracing}
                 follow={(link) => enterMode('route', roadID(link), file.path)}
                 routes={() => explore('routes', file.path)}
+                functions={() => explore('functions', file.path)}
                 enter={() => enter(file.path)}
                 focus={() => engine?.locate(file.path)}
                 openDistrict={openDistrict}
@@ -837,8 +901,10 @@ function App() {
             ) : null}
             {!stage && (
               <Timeline
-                key={revision.session}
+                key={revision.workspace ?? revision.session}
                 app={app}
+                live={live}
+                workspace={() => show('workspace')}
                 history={() => show('history')}
                 changes={() => show('changes')}
                 merge={() => show('merge')}
@@ -912,6 +978,30 @@ function App() {
         </div>
       )}
       {popup === 'repo' && <RepoDialog app={app} close={closePopup} submit={submit} localPath={localPath} />}
+      {view && revision && popup === 'workspace' && (
+        <WorkspaceDialog
+          app={app}
+          live={live}
+          close={closePopup}
+          toggle={(enabled) => {
+            void submit({
+              path: localPath || undefined,
+              scope: revision.scope,
+              theme: revision.theme,
+              live: enabled,
+            })
+          }}
+          compare={() =>
+            compare(
+              {
+                left: pointAt(view, revision.commits.length - 3),
+                right: pointAt(view, revision.commits.length - 1),
+              },
+              'impact',
+            )
+          }
+        />
+      )}
       {revision && popup === 'branch' && (
         <BranchDialog
           revision={revision}

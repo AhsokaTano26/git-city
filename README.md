@@ -29,7 +29,7 @@ npm start
 
 **打开自己的仓库**　点左上角的仓库名，输入本地仓库的绝对路径，点「生成城市」。仓库较大时，可在「源码目录」填 `src` 或 `packages/core`，只看其中一部分。
 
-Git 城市在本机读取已提交的历史，不运行目标仓库里的程序，也不上传源码。浏览其他分支不会改变工作区。
+Git 城市默认在本机读取已提交的历史。想看还没提交的代码，可以在时间轴上开启[工作区预览](docs/guide.md#工作区预览)。浏览和对比都不会修改仓库、运行目标项目或上传源码。
 
 ## 逛逛 Chart.js
 
@@ -68,6 +68,17 @@ Git 城市在本机读取已提交的历史，不运行目标仓库里的程序�
   <a href="docs/images/diff.webp"><img src="docs/images/diff.webp" width="49%" alt="Chart.Bar.js 被删除的 11 行代码，点击左侧行号能读到旧版"></a>
 </p>
 
+### 改了一个函数，哪些楼会受影响？
+
+在默认版本打开「分析 → 函数关系」，搜 `_drawfill`。左图里，三个调用者都在 `index.js`。点 `L63` 可以查看第一次调用，点函数名则沿着这条路继续走。
+
+再从时间轴搜索 `185bb97`，打开「对比 → 影响」。这次只改了 `helpers.options.ts`，两层内却有七个上游文件。展开 `element.line.js`，可以沿四次调用回到 `createContext`。这些是静态分析找到的排查线索。
+
+<p align="center">
+  <a href="docs/images/functions.webp"><img src="docs/images/functions.webp" width="49%" alt="Chart.js 中 _drawfill 的三个调用者和四个调用目标"></a>
+  <a href="docs/images/impact.webp"><img src="docs/images/impact.webp" width="49%" alt="从 element.line.js 经 helpers.segment.js 回溯到改动位置"></a>
+</p>
+
 ## 读懂地图
 
 目录是街区，源码文件是楼，行数决定楼高。跨文件调用沿道路连接，模块依赖走地下线路。同一仓库会话里，切换分支时相同路径的楼留在原址。
@@ -77,8 +88,10 @@ Git 城市在本机读取已提交的历史，不运行目标仓库里的程序�
 - [找到主入口](docs/guide.md#市政厅与服务区)　金色的「市政厅」标记项目入口，例如 Go 服务的 `cmd/app/main.go`。
 - [沿街追踪](docs/guide.md#建设史和调用路线)　点某栋楼的「调用道路」，选一条关系，对照调用处和定义处。
 - [跨服务寻路](docs/guide.md#行政区与业务路线)　打开「分析 → 业务路线 → 两点寻路」，沿调用、RPC 和接口声明查找关联。
+- [追踪函数](docs/guide.md#函数关系)　点函数名查看上下游，点行号进入调用处或定义处，同一文件里的辅助函数也能跟进。
 - [查看热点](docs/guide.md#城市健康)　在「分析 → 城市健康」里看哪些文件改得最勤、谁改过、楼龄有多长。
 - [比较分支](docs/guide.md#版本对比和合并历史)　点「对比」，给 A、B 各选一个分支和提交。本地仓库还可以展开合并历史。
+- [检查本地改动](docs/guide.md#工作区预览)　在当前分支点「工作区」，对照 HEAD、暂存区和工作区。保存后地图自动更新。点「查看 HEAD 到工作区的影响」列出关联文件和测试。
 
 ## 语言支持
 

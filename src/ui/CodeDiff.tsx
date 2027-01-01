@@ -1,3 +1,4 @@
+import { revisionLabel } from '../../shared/model.ts'
 import { useMemo, useState } from 'react'
 import { ChevronDown, ChevronUp, FileDiff as DiffIcon } from 'lucide-react'
 import type { ComparisonRequest, Delta, DiffPart, Endpoint, FileDiff } from '../../shared/review.ts'
@@ -185,7 +186,7 @@ export function CodeDiff({
           {change.path}
         </code>
         <span>
-          {request.left.id.slice(0, 7)} → {request.right.id.slice(0, 7)}
+          {revisionLabel(request.left.id)} → {revisionLabel(request.right.id)}
         </span>
       </div>
       {change.modeChanged && <p>文件执行权限发生了变化。</p>}

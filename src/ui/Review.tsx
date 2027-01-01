@@ -1,3 +1,6 @@
+import { Impact, type ImpactOptions } from './Impact.tsx'
+import { compareGraph } from '../city/impact.ts'
+import { dependency } from '../city/functions.ts'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeftRight,
@@ -11,7 +14,7 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import { base, folder, type Commit } from '../../shared/model.ts'
+import { base, folder, revisionLabel, type Commit } from '../../shared/model.ts'
 import { comparisonMap } from '../../shared/review.ts'
 import type { Comparison, ComparisonRequest, Delta, Endpoint, LogEntry } from '../../shared/review.ts'
 import { previousChange } from '../city/chapter.ts'
@@ -43,7 +46,7 @@ function Entry({ item }: { item: LogEntry }) {
     <span>
       <b>{item.message || '无提交说明'}</b>
       <small>
-        <code>{item.id.slice(0, 7)}</code>　{date(item.time)}　{item.author}
+        <code>{revisionLabel(item.id)}</code>　{date(item.time)}　{item.author}
       </small>
     </span>
   )
@@ -70,7 +73,7 @@ export function MergeDialog({
   return (
     <Dialog title="合并记录" close={close} className="merge-dialog">
       <p>
-        合并 {view.revision.commits[view.frame.index].id.slice(0, 7)}{' '}
+        合并 {revisionLabel(view.revision.commits[view.frame.index].id)}{' '}
         {data ? '带入 ' + data.length + ' 个提交。按拓扑顺序排列。' : '正在读取分支记录…'}
       </p>
       {view.revision.scope && <p>包括未修改所选目录的提交。进入后仍只显示当前目录。</p>}
@@ -83,14 +86,14 @@ export function MergeDialog({
       <div className="options scroll">
         {list?.slice(0, limit).map((c) => (
           <div className="merge-line" key={c.id}>
-            <button onClick={() => visit(c.id)} title={'进入版本 ' + c.id.slice(0, 7)}>
+            <button onClick={() => visit(c.id)} title={'进入版本 ' + revisionLabel(c.id)}>
               <GitMerge size={16} />
               <Entry item={c} />
               <ChevronRight size={15} />
             </button>
             {c.parents?.[0] && (
               <IconButton
-                label={'对比提交 ' + c.id.slice(0, 7)}
+                label={'对比提交 ' + revisionLabel(c.id)}
                 onClick={() => {
                   const at = (id: string) => ({ id, anchor: id, branch: view.revision.branch })
                   compare({ left: at(c.parents![0]), right: at(c.id) })
@@ -196,7 +199,7 @@ const styles = {
   mode: ['权限', '#79c5ff'],
   config: ['配置', '#82dfef'],
 } as const
-type Side = 'A' | 'B' | 'changes'
+type Side = NonNullable<ReviewState['side']>
 
 function paint(side: Side, visible: Delta[]): Overlay {
   const colors = new Map<string, string>(),
@@ -231,7 +234,17 @@ interface Props {
 }
 export function ReviewMode({ initial, report, view, engine, selection, close, visit }: Props) {
   const { revision, frame } = view
-  const [request, set] = useState(initial.request)
+  const [request, set] = useState(() => {
+    if (!revision.workspace) return initial.request
+    function refresh(p: Endpoint) {
+      const role = /^(index|worktree)-/.exec(p.id)?.[1]
+      if (!role || p.branch !== revision.branch) return p
+      const next = revision.commits.find((c) => c.preview === role)
+      return next ? { ...p, id: next.id } : p
+    }
+    return { left: refresh(initial.request.left), right: refresh(initial.request.right) }
+  })
+  const rebound = request.left.id !== initial.request.left.id || request.right.id !== initial.request.right.id
   const recent = useMemo(() => {
     const { right } = request
     if (right.branch !== revision.branch || right.anchor !== revision.anchor) return -1
@@ -241,17 +254,25 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
   }, [request, revision])
   const [editing, pick] = useState<Key>()
   const [side, show] = useState<Side>(initial.side ?? 'changes')
+  const [settings, configure] = useState<ImpactOptions>({
+    depth: initial.depth,
+    imports: initial.imports,
+    site: rebound ? undefined : initial.site,
+    impactQuery: initial.impactQuery,
+    impactRoot: initial.impactRoot,
+    category: initial.category,
+  })
   const [q, search] = useState(initial.query ?? '')
   const [kind, filter] = useState<Delta['kind'] | undefined>(initial.kind)
   const [limit, more] = useState(120)
   const [active, select] = useState(initial.path ?? '')
-  const [diffPath, inspect] = useState(initial.diff)
+  const [diffPath, inspect] = useState(rebound ? undefined : initial.diff)
   const [collapsed, collapse] = useState(false)
   const { data: pair, error } = usePost<Comparison>('compare', { session: revision.session, ...request })
   const diff = diffPath ? pair?.changes.find((d) => d.path === diffPath) : undefined
   useLayoutEffect(
-    () => report({ request, side, kind, query: q, path: active, diff: diffPath }),
-    [report, request, side, kind, q, active, diffPath],
+    () => report({ request, side, kind, query: q, path: active, diff: diffPath, ...settings }),
+    [report, request, side, kind, q, active, diffPath, settings],
   )
   const list = useMemo(
     () =>
@@ -263,9 +284,21 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
     [kind, q, pair],
   )
   const all = useMemo(() => (pair ? comparisonMap(pair) : undefined), [pair])
+  const graph = useMemo(() => (pair && !all?.limit ? compareGraph(pair) : undefined), [pair, all])
+  const totals = useMemo(() => {
+    let added = 0,
+      removed = 0
+    for (const { side, arc } of graph?.sites ?? [])
+      if (!dependency(arc)) {
+        if (side === 'right') added++
+        else removed++
+      }
+    return { added, removed }
+  }, [graph])
+  const analyzing = side === 'impact' && !!graph
   const scene = pair && (side === 'A' ? pair.left : side === 'B' ? pair.right : all?.frame)
   const addresses = useMemo(() => new Set(scene?.files.map((f) => f.path)), [scene])
-  const fileMode = side === 'changes' ? all?.limit : scene?.overflow
+  const fileMode = side === 'changes' || side === 'impact' ? all?.limit : scene?.overflow
   const row = useRef<HTMLButtonElement | null>(null)
   const onScreen = useRef<Comparison>(undefined)
   const previous = useRef<MapPick>(undefined)
@@ -275,7 +308,7 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
     return () => {
       engine.setOverlay()
       engine.setSelection(null, null)
-      engine.setFrame(revision.session, frame, revision.commits[frame.index].time, true)
+      engine.setFrame(revision.workspace ?? revision.session, frame, revision.commits[frame.index].time, true)
       engine.rig.reset(true)
       if (returnTo.current) engine.rig.restore(returnTo.current)
     }
@@ -283,7 +316,7 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
   useLayoutEffect(() => {
     if (!engine || !scene || !pair) return
     const current = side === 'A' ? pair.before : pair.after
-    engine.setFrame(revision.session, scene, current.time, true)
+    engine.setFrame(revision.workspace ?? revision.session, scene, current.time, true)
     if (onScreen.current !== pair) {
       const first = !onScreen.current
       onScreen.current = pair
@@ -292,11 +325,11 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
     }
   }, [pair, scene, side, engine, revision])
   useLayoutEffect(() => {
-    if (!engine || !pair) return
+    if (!engine || !pair || analyzing) return
     engine.setOverlay(paint(side, list))
     const renamed = side === 'A' ? pair.changes.find((d) => d.path === active)?.oldPath : undefined
     engine.setSelection(renamed || active || null, null)
-  }, [side, engine, pair, active, list])
+  }, [side, engine, pair, active, list, analyzing])
   useLayoutEffect(() => {
     if (!engine) return
     engine.setCovered(!!editing || !!diff)
@@ -308,6 +341,10 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
     const ix = pair.changes.findIndex((d) => d.path === selection.path || d.oldPath === selection.path)
     const change = pair.changes[ix]
     select(change?.path ?? selection.path)
+    if (analyzing) {
+      configure((s) => ({ ...s, site: undefined, category: 'all', impactQuery: '' }))
+      collapse(false)
+    }
     if (change) {
       collapse(false)
       filter(undefined)
@@ -315,7 +352,7 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
       more((n) => Math.max(n, ix + 1))
       if (selection.open) inspect(change.path)
     }
-  }, [selection, pair])
+  }, [selection, pair, analyzing])
   useEffect(() => {
     row.current?.scrollIntoView({ block: 'nearest' })
   }, [active, limit, collapsed])
@@ -323,7 +360,8 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
     set(next)
     pick(undefined)
     inspect(undefined)
-    show('changes')
+    show(side === 'impact' ? 'impact' : 'changes')
+    configure({ depth: settings.depth, imports: settings.imports })
     filter(undefined)
     select('')
     search('')
@@ -342,7 +380,7 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
         <span>
           <b>
             <GitBranch size={13} />
-            {ref.branch} <code>{ref.id.slice(0, 7)}</code>
+            {ref.branch} <code>{revisionLabel(ref.id)}</code>
           </b>
           <small>{c ? date(c.time) + '　' + c.message : '选择分支或提交'}</small>
         </span>
@@ -376,9 +414,18 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
         </div>
       )}
       <div className="review-dock surface">
-        {(['A', 'changes', 'B'] as Side[]).map((k) => (
-          <button key={k} aria-pressed={k === side} disabled={!pair} onClick={() => show(k)}>
-            {k === 'changes' ? '变化' : k + ' 版'}
+        {(['A', 'changes', 'impact', 'B'] as Side[]).map((k) => (
+          <button
+            key={k}
+            aria-pressed={k === side}
+            disabled={!pair || (k === 'impact' && !graph)}
+            title={k === 'impact' && !graph ? '文件模式下暂不提供影响分析' : undefined}
+            onClick={() => {
+              show(k)
+              collapse(false)
+            }}
+          >
+            {k === 'changes' ? '变化' : k === 'impact' ? '影响' : k + ' 版'}
           </button>
         ))}
         <IconButton label="对比全景" onClick={() => engine?.rig.panelOverview('review')}>
@@ -389,7 +436,8 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
         <header>
           <button aria-expanded={!collapsed} onClick={() => collapse(!collapsed)}>
             <ChevronDown size={17} />
-            变更清单 <b>{pair?.changes.length ?? '…'}</b>
+            {analyzing ? '改动影响' : '变更清单'}{' '}
+            <b>{analyzing ? '静态分析' : (pair?.changes.length ?? '…')}</b>
           </button>
           <button
             className="go-side"
@@ -399,7 +447,21 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
             进入 {side === 'A' ? 'A' : 'B'} 版<ChevronRight size={15} />
           </button>
         </header>
+        {analyzing && graph && (
+          <Impact
+            model={graph}
+            engine={engine}
+            folded={collapsed}
+            options={settings}
+            change={configure}
+            active={active}
+            select={select}
+            diff={inspect}
+            read={(side, path, line) => visit(request[side], { path, line })}
+          />
+        )}
         {!collapsed &&
+          !analyzing &&
           (pair ? (
             <>
               <div className="delta-filters">
@@ -424,6 +486,25 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
                 <p className="edge-count">
                   调用文件对 +{pair.calls.added} −{pair.calls.removed}　依赖 +{pair.imports.added} −
                   {pair.imports.removed}
+                  {graph && (
+                    <button
+                      className="impact-summary"
+                      onClick={() => {
+                        show('impact')
+                        configure({
+                          ...settings,
+                          category: 'links',
+                          site: undefined,
+                          impactQuery: '',
+                          impactRoot: undefined,
+                          imports: false,
+                        })
+                      }}
+                    >
+                      函数连线 +{totals.added} −{totals.removed}
+                      <ChevronRight size={14} />
+                    </button>
+                  )}
                 </p>
               )}
               {!pair.changes.length ? (

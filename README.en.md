@@ -29,7 +29,7 @@ Open [127.0.0.1:4178](http://127.0.0.1:4178/). The first run builds the app and 
 
 **To explore your own repository**, click the repository name at the top left, paste its absolute path, and select **生成城市**. For a large project, try entering `src` or `packages/core` in **源码目录** first.
 
-Git City reads committed history locally. It never checks out a branch, runs code from the target repository, or uploads your source.
+Git City reads committed history by default. To include local edits, enable the workspace preview (**工作区**) on the timeline. Git City never checks out a branch, runs code from the target repository, or uploads your source.
 
 ## A walk through Chart.js
 
@@ -70,6 +70,17 @@ Click **对比** to see the seven missing buildings outlined in red. Select `Cha
   <a href="docs/images/diff.webp"><img src="docs/images/diff.webp" width="49%" alt="All 11 removed lines of Chart.Bar.js with links to the previous revision"></a>
 </p>
 
+### Who calls the function I just changed?
+
+At the default revision, open **分析 → 函数关系** and search for `_drawfill`. All three callers live in `index.js`. Click **L63** to read the first call or pick a function to keep exploring.
+
+Now search the timeline for `185bb97`. Choose **对比 → 影响**. Only `helpers.options.ts` changed, yet seven files are upstream within two levels. Expand `element.line.js` to follow four calls back to `createContext`. These are leads from static analysis.
+
+<p align="center">
+  <a href="docs/images/functions.webp"><img src="docs/images/functions.webp" width="49%" alt="Three callers and four callees of _drawfill in Chart.js"></a>
+  <a href="docs/images/impact.webp"><img src="docs/images/impact.webp" width="49%" alt="Tracing the impact of a change through helpers.segment.js to element.line.js"></a>
+</p>
+
 ## Reading the map
 
 Directories form neighborhoods. Each source file gets a building whose height reflects its line count. Roads trace calls between files, and subway lines trace module dependencies. Switch branches in the same session and each path keeps its address.
@@ -80,6 +91,7 @@ Directories form neighborhoods. Each source file gets a building whose height re
 - **Trace a call** through **分析 → 业务路线 → 两点寻路**. Follow links between calls, RPCs, and interface declarations.
 - **Find hotspots** under **分析 → 城市健康**. See which files changed most often, who changed them, and when they first appeared.
 - **Compare branches** in **对比** by picking a branch and a commit for each side. In a local repository, you can also explore the commits brought in by a merge.
+- **Preview local changes** on the checked-out branch. Open **工作区** and click **开启工作区预览** to compare HEAD, the staging area and the working tree. Save a file to update the map. Use **查看 HEAD 到工作区的影响** to see potential callers and related tests.
 
 ## Language support
 

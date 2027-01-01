@@ -30,10 +30,11 @@ import {
 import type { View } from '../client.ts'
 import { waypoint, type StudyState } from '../session.ts'
 import { IconButton } from './Primitives.tsx'
+import { FunctionLens } from './Functions.tsx'
 import { Health } from './Health.tsx'
 import './study.css'
 
-const tabs = { areas: '行政区', routes: '业务路线', health: '城市健康' } as const
+const tabs = { areas: '行政区', routes: '业务路线', functions: '函数关系', health: '城市健康' } as const
 interface StudyProps {
   view: View
   engine: Engine
@@ -65,7 +66,7 @@ export function Study(props: StudyProps) {
   }, [engine])
   useLayoutEffect(() => {
     engine.setSelection(path ?? null, null)
-    if (path) engine.locate(path)
+    if (path && !(state.tab === 'functions' && state.symbol)) engine.locate(path)
     collapse(false)
   }, [engine, path, state.tab])
   return (
@@ -98,6 +99,8 @@ export function Study(props: StudyProps) {
           <Areas {...lens} />
         ) : state.tab === 'routes' ? (
           <Routes {...lens} />
+        ) : state.tab === 'functions' ? (
+          <FunctionLens {...lens} />
         ) : (
           <Health {...lens} />
         )}

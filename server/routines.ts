@@ -20,6 +20,7 @@ function key(name: string, receiver = '') {
 
 function indexFile(info: Parsed) {
   const items: Routine[] = []
+  const topLevel: [number, number][] = []
   const byName = new Map<string, Routine | null>()
   const byLine = new Map<number, Routine | null>()
   const source = new Map<string, Routine | null>()
@@ -35,6 +36,7 @@ function indexFile(info: Parsed) {
       name,
       line,
       end: span?.last ?? line,
+      digest: span?.digest,
       ...(receiver ? { receiver } : {}),
     }
     items.push(item)
@@ -70,18 +72,29 @@ function indexFile(info: Parsed) {
   }
   // Go resolves lexical receivers and same-package calls in connectGo.
   // For the other frontends, only a unique definition can be an internal edge.
+  function local(caller: Routine | undefined, target: Routine, line: number) {
+    const calls = caller ? (caller.local ??= []) : topLevel
+    calls.push([target.id, line])
+  }
+  if (info.localBindings) {
+    const declarations = new Map(ranges.map((r) => [r.start, r.item]))
+    for (const ref of info.localBindings) {
+      const target = declarations.get(ref.targetStart)
+      if (target) local(owner(ref.offset), target, ref.line)
+    }
+  }
   if (!info.go) {
     const bound = new Set(info.imports.flatMap((i) => i.bindings.map(([alias]) => alias)))
     for (const call of info.calls) {
       const caller = owner(call.offset, call.owner)
-      if (!caller || bound.has(call.receiver || call.name)) continue
+      if (bound.has(call.receiver || call.name)) continue
       const self = ['this', 'self', '$this'].includes(call.receiver)
-      if (self && !caller.receiver) continue
-      const target = byName.get(key(call.name, self ? caller.receiver : call.receiver))
-      if (target) (caller.local ??= []).push([target.id, call.line])
+      if (self && !caller?.receiver) continue
+      const target = byName.get(key(call.name, self ? caller?.receiver : call.receiver))
+      if (target) local(caller, target, call.line)
     }
   }
-  return { items, owner, source }
+  return { items, owner, source, local, topLevel }
 }
 
 export function routineIndex(parsed: Map<string, Parsed>) {
@@ -92,7 +105,7 @@ export function routineIndex(parsed: Map<string, Parsed>) {
     const index = indexFile(info)
     if (index.items.length) {
       indexes.set(path, index)
-      routines.push({ path, items: index.items })
+      routines.push({ path, items: index.items, topLevel: index.topLevel })
     }
   }
   type Decl = NonNullable<Connection['declarations']>[number]
@@ -104,7 +117,7 @@ export function routineIndex(parsed: Map<string, Parsed>) {
     const owner = indexes.get(from)?.owner(offset, hint)
     const target = indexes.get(to)?.source.get(key(name, receiver) + '\0' + targetLine)
     if (from === to) {
-      if (owner && target) (owner.local ??= []).push([target.id, line])
+      if (target) indexes.get(from)?.local(owner, target, line)
       return
     }
     const k = id(from, to, name, targetLine, receiver)
@@ -114,6 +127,7 @@ export function routineIndex(parsed: Map<string, Parsed>) {
     if (owner && e.callers?.at(-1)?.[0] !== owner.line) (e.callers ??= []).push([owner.line, line])
   }
   function attach(links: Connection[]) {
+    for (const file of routines) if (!file.topLevel?.length) delete file.topLevel
     for (const l of links)
       for (const d of l.declarations ?? []) {
         Object.assign(d, edges.get(id(l.from, l.to, d.name, d.line, d.receiver)))

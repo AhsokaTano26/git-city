@@ -1,4 +1,5 @@
 import type { Trace } from './routines.ts'
+import { hash } from 'node:crypto'
 import ts from 'typescript'
 import { posix } from 'node:path'
 import type { BusinessLink, Connection, DocumentContent, OutlineItem, SourceFile } from '../shared/model.ts'
@@ -38,7 +39,7 @@ export interface Parsed {
   language: string
   analysis: NonNullable<SourceFile['analysis']>
   entry?: boolean
-  spans?: Map<number, { start: number; stop: number; last: number }>
+  spans?: Map<number, { start: number; stop: number; last: number; digest?: string }>
   namespace?: string
   bases?: Map<string, string[]>
   // Nested declarations stay in the reader outline, never in the public symbol index.
@@ -49,6 +50,7 @@ export interface Parsed {
   outline: OutlineItem[]
   imports: Usage[]
   calls: Call[]
+  localBindings?: { targetStart: number; offset: number; line: number }[]
   exports: Map<string, string>
   wildcard?: Set<string>
   // Dart named constructors and static methods that return the declaring class.
@@ -92,6 +94,15 @@ export async function parseFile(path: string, raw: string): Promise<Parsed> {
       calls: [],
       exports: new Map(),
     }
+  }
+  // Count nested declarations against a separate budget. A deeply nested
+  // input must not turn comparison metadata into quadratic parsing work.
+  let budget = Math.max(65536, source.length * 6)
+  for (const span of result.spans?.values() ?? []) {
+    const size = span.stop - span.start
+    if (size <= 0 || size > budget) continue
+    budget -= size
+    span.digest = hash('sha256', source.slice(span.start, span.stop), 'base64').slice(0, 16)
   }
   return result
 }
@@ -164,6 +175,14 @@ function parseScript(path: string, source: string, out: Parsed) {
   // Keep local bindings out of the import graph, including declarations
   // below a reference and destructured function arguments.
   const locals = new WeakMap<ts.Node, Set<string>>()
+  // A local declaration may hide both an import and an identically named
+  // helper in another function. Retain the actual lexical binding by offset.
+  const closures = new WeakMap<ts.Node, Map<string, number | null>>()
+  function closure(node: ts.Node, key: string) {
+    for (let scope: ts.Node | undefined = node; scope; scope = scope.parent) {
+      if (locals.get(scope)?.has(key)) return closures.get(scope)?.get(key)
+    }
+  }
   // Keep the type on the declaring scope, so a parameter can hide an outer
   // instance with the same spelling. No user code or compiler host is invoked.
   const types = new WeakMap<ts.Node, Map<string, string>>()
@@ -236,7 +255,20 @@ function parseScript(path: string, source: string, out: Parsed) {
           ))
       )
         scope = scope.parent
-      if (node.name && !ts.isSourceFile(scope)) declare(scope, node.name)
+      if (node.name && !ts.isSourceFile(scope)) {
+        declare(scope, node.name)
+        if (
+          ts.isIdentifier(node.name) &&
+          ((ts.isFunctionDeclaration(node) && node.body) ||
+            (ts.isVariableDeclaration(node) &&
+              node.initializer &&
+              (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))))
+        ) {
+          if (!closures.has(scope)) closures.set(scope, new Map())
+          const names = closures.get(scope)!
+          names.set(node.name.text, names.has(node.name.text) ? null : node.getStart(tree))
+        }
+      }
       if (ts.isVariableDeclaration(node)) rememberType(scope, node)
     }
     ts.forEachChild(node, scan)
@@ -423,9 +455,13 @@ function parseScript(path: string, source: string, out: Parsed) {
         callee.expression.kind === ts.SyntaxKind.ThisKeyword
       ) {
         out.calls.push({ name: callee.name.text, receiver: 'this', line: line(callee.name), ...at })
-      } else if (ts.isIdentifier(callee) && !shadowed(node, callee.text))
-        out.calls.push({ name: callee.text, receiver: '', line: line(node), ...at })
-      else if (
+      } else if (ts.isIdentifier(callee)) {
+        const targetStart = closure(node, callee.text)
+        if (targetStart != null)
+          (out.localBindings ??= []).push({ targetStart, offset: at.offset, line: line(callee) })
+        else if (!shadowed(node, callee.text))
+          out.calls.push({ name: callee.text, receiver: '', line: line(callee), ...at })
+      } else if (
         ts.isPropertyAccessExpression(callee) &&
         ts.isIdentifier(callee.expression) &&
         !shadowed(node, callee.expression.text)

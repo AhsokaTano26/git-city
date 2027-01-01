@@ -9,7 +9,7 @@ import type {
 } from '../shared/model.ts'
 import { Timeline, UserError } from './git.ts'
 import { chapters } from './story.ts'
-import type { Project } from './git.ts'
+import type { Change, Project } from './git.ts'
 import { language } from './languages.ts'
 import { document } from './notebooks.ts'
 import { routineIndex } from './routines.ts'
@@ -139,10 +139,45 @@ export class City {
       await ledgerFor(project, anchor ?? hash, timeline),
     )
     if (anchor) city.revision.anchor = anchor
+    else if (project.worktree && project.current === branch) city.revision.canPreview = true
     return city
   }
 
-  private constructor(project: Project, branch: string, timeline: Timeline, theme: Theme, ledger: Parcels) {
+  async preview(project: Project, staged: Change, working: Change) {
+    const { branch, theme, chapters, session } = this.revision
+    if (!this.revision.canPreview || this.revision.workspace)
+      throw new UserError('只有本地检出的分支可以开启工作区预览。')
+    const ledger = await ledgerFor(this.project, this.project.branches.get(branch)!, this.timeline)
+    const history = this.timeline.changes
+    const tip = history.at(-1)!
+    const head = this.project.branches.get(branch)!
+    const changes = [...history]
+    // A scoped log can end at a much earlier commit. Display the true
+    // checkout as the baseline without inventing any additional edits.
+    if (tip.meta.id !== head && project.commit) {
+      const meta = await project.commit(head)
+      changes.push({
+        meta: { ...meta, added: 0, edited: 0, removed: 0 },
+        updates: [],
+        excludedGenerated: tip.excludedGenerated,
+        omissions: tip.omissions,
+      })
+    }
+    const timeline = new Timeline([...changes, staged, working])
+    const city = new City(project, branch, timeline, theme ?? 'auto', ledger, chapters)
+    city.parsed = this.parsed
+    city.revision.workspace = session
+    return city
+  }
+
+  private constructor(
+    project: Project,
+    branch: string,
+    timeline: Timeline,
+    theme: Theme,
+    ledger: Parcels,
+    milestones?: Revision['chapters'],
+  ) {
     this.project = project
     this.parsed = cacheFor(project)
     this.timeline = timeline
@@ -157,7 +192,7 @@ export class City {
       branches: [...project.branches.keys()],
       shallow: project.shallow,
       commits: timeline.changes.map((c) => c.meta),
-      chapters: chapters(timeline.changes, project.tags),
+      chapters: milestones ?? chapters(timeline.changes, project.tags),
       canPickDirectory: process.platform === 'darwin',
     }
   }

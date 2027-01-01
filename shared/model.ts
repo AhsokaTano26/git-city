@@ -1,5 +1,8 @@
 /** Data shared by the local Git reader and the canvas. All paths use Git's '/' separator. */
+export type Preview = 'index' | 'worktree'
 export interface Commit {
+  preview?: Preview
+  untracked?: number
   id: string
   parents?: string[]
   time: number
@@ -39,6 +42,10 @@ export interface Revision {
   scope: string
   demo: boolean
   session: string
+  /** Only available on the checked-out branch of a local, non-bare repository. */
+  canPreview?: boolean
+  /** Stable across immutable updates to a single workspace. */
+  workspace?: string
   commits: Commit[]
   shallow: boolean
   canPickDirectory: boolean
@@ -76,11 +83,14 @@ export interface Routine {
   receiver?: string
   line: number
   end: number
+  /** Body fingerprint for version comparisons, independent of the declaration line. */
+  digest?: string
   local?: [target: number, line: number][]
 }
 export interface FileRoutines {
   path: string
   items: Routine[]
+  topLevel?: [target: number, line: number][]
 }
 
 export interface Connection {
@@ -168,6 +178,7 @@ export interface BusinessLink {
 }
 
 export type OpenOptions = {
+  live?: boolean
   theme?: Theme
   path?: string
   scope?: string
@@ -176,6 +187,10 @@ export type OpenOptions = {
   anchor?: string
   commit?: string
   demo?: boolean
+}
+
+export function revisionLabel(id: string) {
+  return id.startsWith('index-') ? '暂存区' : id.startsWith('worktree-') ? '工作区' : id.slice(0, 7)
 }
 
 export function folder(file: string): string {

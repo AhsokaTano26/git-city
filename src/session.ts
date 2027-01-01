@@ -17,7 +17,11 @@ export function waypoint(nav: Navigation, path: string): Navigation {
   return { ...nav, [side]: path, choose: nav[other] ? undefined : other }
 }
 export interface StudyState {
-  tab: 'areas' | 'routes' | 'health'
+  tab: 'areas' | 'routes' | 'functions' | 'health'
+  symbol?: string
+  functionQuery?: string
+  functionTrail?: string[]
+  functionDepth?: import('./city/impact.ts').Depth
   path?: string
   area?: string
   areaQuery?: string
@@ -36,7 +40,14 @@ export interface StudyState {
 
 export interface ReviewState {
   request: ComparisonRequest
-  side?: 'A' | 'B' | 'changes'
+  returnPreview?: { branch: string; commit: string; paused: boolean }
+  side?: 'A' | 'B' | 'changes' | 'impact'
+  depth?: import('./city/impact.ts').Depth
+  imports?: boolean
+  category?: 'all' | 'tests' | 'upstream' | 'links'
+  site?: number
+  impactQuery?: string
+  impactRoot?: string
   kind?: Delta['kind']
   query?: string
   path?: string
@@ -57,6 +68,7 @@ export interface Resume {
   fromDiff?: ReviewState
   speed?: number
   skip?: boolean
+  paused?: boolean
   reading?: Reading
   camera?: CameraPosition
   layers?: Layers
@@ -81,15 +93,29 @@ export function resume(): Resume | undefined {
         review &&
         (!validEndpoint(review.request?.left) ||
           !validEndpoint(review.request?.right) ||
+          (review.returnPreview &&
+            (typeof review.returnPreview.branch !== 'string' ||
+              typeof review.returnPreview.commit !== 'string' ||
+              typeof review.returnPreview.paused !== 'boolean')) ||
           (review.query !== undefined && typeof review.query !== 'string') ||
-          (review.side && !['A', 'B', 'changes'].includes(review.side)))
+          (review.depth !== undefined && ![1, 2, 3, 5].includes(review.depth)) ||
+          (review.site !== undefined && (!Number.isSafeInteger(review.site) || review.site < 0)) ||
+          (review.impactRoot !== undefined && typeof review.impactRoot !== 'string') ||
+          (review.impactQuery !== undefined && typeof review.impactQuery !== 'string') ||
+          (review.category !== undefined &&
+            !['all', 'tests', 'upstream', 'links'].includes(review.category)) ||
+          (review.side && !['A', 'B', 'changes', 'impact'].includes(review.side)))
       )
         delete data[key]
     }
     if (
       data.study &&
-      (!['areas', 'health', 'routes'].includes(data.study.tab) ||
-        ['areaQuery', 'routeQuery', 'heatQuery', 'path', 'area', 'author'].some(
+      (!['areas', 'health', 'routes', 'functions'].includes(data.study.tab) ||
+        (data.study.functionTrail !== undefined &&
+          (!Array.isArray(data.study.functionTrail) ||
+            data.study.functionTrail.some((s: unknown) => typeof s !== 'string'))) ||
+        (data.study.functionDepth !== undefined && ![1, 2, 3, 5].includes(data.study.functionDepth)) ||
+        ['symbol', 'functionQuery', 'areaQuery', 'routeQuery', 'heatQuery', 'path', 'area', 'author'].some(
           (k) => data.study[k] !== undefined && typeof data.study[k] !== 'string',
         ) ||
         (data.study.period !== undefined && ![0, 30, 90].includes(data.study.period)) ||
@@ -130,6 +156,7 @@ export function resume(): Resume | undefined {
     )
       delete data.presentation
     if (![0, 0.5, 1, 2, 4, 8].includes(data.speed)) delete data.speed
+    if (typeof data.paused !== 'boolean') delete data.paused
     if (typeof data.skip !== 'boolean') delete data.skip
     return data
   } catch {

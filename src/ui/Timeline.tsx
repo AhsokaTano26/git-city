@@ -1,3 +1,4 @@
+import { revisionLabel } from '../../shared/model.ts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
@@ -11,6 +12,7 @@ import {
   GitMerge,
   FileDiff,
 } from 'lucide-react'
+import { WorkspaceButton, type useLivePreview } from './Workspace.tsx'
 import { date } from '../client.ts'
 import type { RepositoryState } from '../client.ts'
 import type { Commit } from '../../shared/model.ts'
@@ -29,11 +31,13 @@ function histogram(commits: Commit[], size: number) {
 interface Props {
   app: RepositoryState
   history: () => void
+  live: ReturnType<typeof useLivePreview>
+  workspace: () => void
   changes: () => void
   merge: () => void
   startTour: () => void
 }
-export function Timeline({ app, history, changes, merge, startTour }: Props) {
+export function Timeline({ app, history, changes, merge, startTour, live, workspace }: Props) {
   const { revision, frame } = app.view!
   const { commits } = revision
   const { goal, playing, speed, setSpeed, seek, toggle } = app
@@ -81,7 +85,15 @@ export function Timeline({ app, history, changes, merge, startTour }: Props) {
       <div className="stamp">
         <time>{date(current.time)}</time>
         <button className="count" onClick={history} title="跳转到提交">
-          <span>提交</span> {goal + 1} <span>/</span> {total}
+          {current.preview ? (
+            <>
+              <span>本地</span> {current.preview === 'index' ? '暂存区' : '工作区'}
+            </>
+          ) : (
+            <>
+              <span>提交</span> {goal + 1} <span>/</span> {total - (revision.workspace ? 2 : 0)}
+            </>
+          )}
         </button>
       </div>
       <div className="playback">
@@ -145,7 +157,7 @@ export function Timeline({ app, history, changes, merge, startTour }: Props) {
         <div className="commit">
           <button className="sha" title="查看提交记录" onClick={history}>
             <GitCommitHorizontal size={16} />
-            {current.id.slice(0, 7)}
+            {revisionLabel(current.id)}
           </button>
           <button
             className="subject"
@@ -154,7 +166,12 @@ export function Timeline({ app, history, changes, merge, startTour }: Props) {
             disabled={frame.index !== goal}
             title={describe(current) + ' · 查看变更'}
           >
-            <span>{current.message || '（无提交说明）'}</span>
+            <span>
+              {current.preview
+                ? (current.preview === 'index' ? '相对 HEAD' : '相对暂存区') +
+                  (current.untracked ? ' · ' + current.untracked + ' 个未跟踪文件' : '')
+                : current.message || '（无提交说明）'}
+            </span>
             <FileDiff aria-hidden size={16} />
           </button>
           {!!(current.added + current.edited + current.removed || current.configs?.length) && (
@@ -184,8 +201,11 @@ export function Timeline({ app, history, changes, merge, startTour }: Props) {
             </button>
           )}
           <span className="author" title={current.author}>
-            {current.author}
+            {current.preview ? '未提交' : current.author}
           </span>
+          {(revision.canPreview || revision.workspace) && (
+            <WorkspaceButton live={live} enabled={!!revision.workspace} open={workspace} />
+          )}
         </div>
         <div className="track" ref={track}>
           <div className="bars" aria-hidden>
@@ -228,7 +248,7 @@ export function Timeline({ app, history, changes, merge, startTour }: Props) {
               style={{ left: `clamp(105px, ${(preview / Math.max(1, total - 1)) * 100}%, 100% - 105px)` }}
             >
               <b>
-                {date(commits[preview].time)} · {commits[preview].id.slice(0, 7)}
+                {date(commits[preview].time)} · {revisionLabel(commits[preview].id)}
               </b>
               <span>{commits[preview].message}</span>
               <small>
@@ -247,7 +267,7 @@ export function Timeline({ app, history, changes, merge, startTour }: Props) {
                   : date(commits[index].time).slice(0, 7)
               return (
                 <button key={index} onClick={() => seek(index)} title={describe(commits[index])}>
-                  {label}
+                  {commits[index].preview ? (commits[index].preview === 'index' ? '暂存' : '工作区') : label}
                 </button>
               )
             })}

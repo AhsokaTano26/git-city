@@ -8,7 +8,9 @@ export interface Overlay {
   /** No value means leave the building in its usual materials. */
   colors: Map<string, string>
   notes?: Map<string, string>
-  route?: Connection[]
+  route?: (Connection & { tint?: string })[]
+  /** A branching graph has no sequentially numbered stops. */
+  network?: boolean
   origin?: string
   /** A focused call uses a constant-pixel road and solid endpoint buildings. */
   pair?: [string, string]

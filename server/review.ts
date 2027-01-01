@@ -14,7 +14,8 @@ export function activity(
 ): Insights {
   city.timeline.at(index)
   const commits = city.revision.commits
-  const start = period ? Math.max(0, index - period + 1) : 0
+  const lastCommitted = commits.at(-1)?.preview ? Math.min(index, commits.length - 3) : index
+  const start = period ? Math.max(0, lastCommitted - period + 1) : 0
   const records = new Map<
     string,
     {
@@ -52,10 +53,15 @@ export function activity(
         hash: '',
       }
       if (record.hash === hash) continue
+      record.hash = hash
+      // A local save must not appear as another author or a landed commit.
+      if (commits[i].preview) {
+        records.set(path, record)
+        continue
+      }
       record.last = i
       record.lastPath = path
       record.changes++
-      record.hash = hash
       if (!contributions && i >= start) {
         record.touches++
         record.authors.set(author, 1 + (record.authors.get(author) ?? 0))
@@ -112,10 +118,12 @@ export class Review {
     const city = this.root
     if (!includeMerged || !city.project.contributions) return activity(city, index, period)
     city.timeline.at(index)
-    this.contributions ??= city.project.contributions(city.timeline.changes).catch((e) => {
-      this.contributions = undefined
-      throw e
-    })
+    this.contributions ??= city.project
+      .contributions(city.timeline.changes.filter((c) => !c.meta.preview))
+      .catch((e) => {
+        this.contributions = undefined
+        throw e
+      })
     return activity(city, index, period, await this.contributions)
   }
   private branches = new Map<string, Promise<City>>()

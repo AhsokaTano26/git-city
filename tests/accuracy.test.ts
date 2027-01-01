@@ -1,47 +1,12 @@
-import { test, type TestContext } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, renameSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { renameSync } from 'node:fs'
+import { join } from 'node:path'
+import { repo } from './repository.ts'
 import { City } from '../server/city.ts'
 import { localProject } from '../server/git.ts'
 import { Review } from '../server/review.ts'
 import { journeys, regions, planJourney } from '../src/city/atlas.ts'
-
-function repo(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), 'city-review-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const git = (...args: string[]) =>
-    execFileSync(
-      'git',
-      [
-        '-C',
-        root,
-        '-c',
-        'user.name=Robin',
-        '-c',
-        'user.email=robin@example.invalid',
-        '-c',
-        'commit.gpgsign=false',
-        '-c',
-        'core.hooksPath=/dev/null',
-        ...args,
-      ],
-      { encoding: 'utf8' },
-    ).trim()
-  git('init', '-q', '-b', 'main')
-  const write = (path: string, s: string) => {
-    mkdirSync(join(root, dirname(path)), { recursive: true })
-    writeFileSync(join(root, path), s)
-  }
-  const save = (msg: string) => {
-    git('add', '-A')
-    git('commit', '-qm', msg)
-    return git('rev-parse', 'HEAD')
-  }
-  return { root, git, write, save }
-}
 
 import { callRoads } from '../src/city/roads.ts'
 import { nextFrame } from '../src/city/chapter.ts'

@@ -113,7 +113,7 @@
   border-radius: 3px;
   font-weight: 620;
 }
-.review-dock button:hover {
+.review-dock button:hover:not([aria-pressed='true']) {
   background: var(--hover);
 }
 .review-dock [aria-pressed='true'] {

@@ -25,6 +25,7 @@ export interface Contribution {
   paths: string[]
 }
 export interface Project {
+  worktree?: { root: string; known: Classification }
   name: string
   branches: Map<string, string>
   tags?: Map<string, string>
@@ -46,13 +47,13 @@ export interface Project {
 export class UserError extends Error {}
 export const MAX_BYTES = 1024 * 1024
 type BlobKind = 'visible' | 'script' | 'generated' | 'binary' | 'oversized'
-function classify(bytes: Buffer): BlobKind {
+export function classify(bytes: Buffer): BlobKind {
   const head = bytes.toString('utf8', 0, 8192)
   return generatedContent(head) ? 'generated' : shebang(head) ? 'script' : 'visible'
 }
 
 // Shebangs are a property of a blob, acceptance of an extensionless script is path-specific.
-function kindFor(path: string, kind?: BlobKind) {
+export function kindFor(path: string, kind?: BlobKind) {
   if (kind === 'script') return 'visible'
   if (kind === 'visible' && !language(path)) return 'unsupported'
   return kind
@@ -294,7 +295,7 @@ function visibleHistory(history: Change[], kinds: Classification, unsupported: M
 
 // Git sends complete blobs. Keep historical reads in bounded batches and only
 // decode a small prefix for classification, even when a branch spans many GiB.
-async function* sourceBlobs(
+export async function* sourceBlobs(
   dir: string,
   ids: string[],
   mode: 'headers' | 'source',
@@ -571,6 +572,7 @@ export async function localProject(path: string, folder = ''): Promise<Project> 
     shallow,
     scope,
     demo: false,
+    worktree: bare ? undefined : { root, known: generated },
     sizes,
     ...comparisons(root, scope),
     contributions: (changes) => contributions(root, changes, generated, sizes, scope),

@@ -1,0 +1,319 @@
+.study nav button {
+  font-size: 13px;
+}
+.study .fn-index {
+  padding-block: 0 10px;
+}
+.fn-index b,
+.fn-option b,
+.fn-option small,
+.fn-peer b,
+.fn-peer small,
+.fn-center b,
+.fn-center small,
+.arc-proof b,
+.arc-proof small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fn-index b {
+  max-width: 55%;
+  font-size: 13px;
+}
+.fn-index button {
+  color: var(--accent);
+}
+.fn-option,
+.fn-center,
+.fn-peer,
+.fn-direction,
+.fn-impact,
+.fn-reach,
+.fn-center > button:first-child,
+.fn-peer > button,
+.fn-sites,
+.proof-heading,
+.proof-hop > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.fn-option,
+.fn-peer > button,
+.fn-center > button:first-child {
+  width: 100%;
+  text-align: left;
+}
+.fn-option {
+  min-height: 52px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.fn-option i {
+  font: italic 17px var(--mono);
+  color: var(--mint);
+  width: 15px;
+}
+.fn-option > span,
+.fn-peer > button > span,
+.fn-center span {
+  flex: 1;
+  min-width: 0;
+}
+.fn-option b,
+.fn-peer b,
+.fn-center b,
+.arc-proof button b {
+  font: 600 13px/1.6 var(--mono);
+}
+.fn-option svg,
+.fn-peer svg {
+  color: var(--gray);
+}
+.fn-option:hover,
+.fn-option[aria-expanded='true'],
+.fn-peer > button:hover,
+.fn-sites button:hover,
+.arc-proof button:hover {
+  background: var(--hover);
+  color: var(--accent);
+}
+.study .fn-back {
+  padding-block: 4px;
+  min-height: 38px;
+  gap: 16px;
+}
+.fn-back > button {
+  gap: 5px;
+}
+.fn-branch {
+  --track: #8bc6ff;
+  padding: 10px 10px 10px 14px;
+  position: relative;
+}
+.fn-out {
+  --track: #61dcca;
+}
+.fn-branch:before {
+  content: '';
+  position: absolute;
+  width: 2px;
+  background: var(--track);
+  top: 32px;
+  bottom: 0;
+  left: 21px;
+}
+.fn-out:before {
+  top: 0;
+  bottom: 33px;
+}
+.fn-direction {
+  height: 23px;
+  font-size: 12px;
+  color: var(--track);
+  position: relative;
+  z-index: 1;
+}
+.fn-direction small {
+  margin-left: auto;
+}
+.fn-direction svg {
+  background: var(--panel);
+}
+.fn-peer {
+  position: relative;
+  margin: 3px 0 3px 25px;
+  min-height: 43px;
+  gap: 4px;
+}
+.fn-peer:before,
+.fn-peer:after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  background: var(--track);
+}
+.fn-peer:before {
+  width: 15px;
+  height: 1px;
+  left: -17px;
+}
+.fn-peer:after {
+  width: 6px;
+  height: 6px;
+  border: 2px solid var(--panel);
+  border-radius: 100%;
+  left: -22px;
+  transform: translateY(-48%);
+}
+.fn-peer > button {
+  padding: 4px;
+  gap: 4px;
+  flex: 1;
+}
+.fn-sites {
+  max-width: 41%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 3px;
+}
+.fn-sites button {
+  font: 12px/1.5 var(--mono);
+  min-width: 29px;
+  min-height: 27px;
+  color: var(--track);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0 4px;
+}
+.fn-sites em {
+  font: 11px var(--sans);
+}
+.fn-center {
+  padding: 6px 9px 6px 15px;
+  background: var(--highlight);
+  border-block: 1px solid #7a633d;
+  color: var(--accent);
+  gap: 6px;
+}
+.fn-center:before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  background: var(--accent);
+  border: 2px solid var(--accent-ink);
+  outline: 1px solid var(--accent);
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.fn-center > button:first-child {
+  flex: 1;
+  padding: 4px 0;
+}
+.fn-center b {
+  font-size: 15px;
+}
+.fn-center code {
+  color: var(--accent);
+}
+.fn-center .icon {
+  width: 30px;
+  height: 32px;
+}
+.fn-impact {
+  height: 42px;
+  justify-content: center;
+  color: var(--accent);
+  background: var(--deep);
+  border-top: 1px solid var(--line);
+  font-weight: 600;
+}
+.fn-impact:hover {
+  background: var(--hover);
+}
+.fn-reach,
+.proof-heading {
+  justify-content: space-between;
+  font-size: 12px;
+}
+.fn-reach {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.fn-reach button[aria-pressed='true'] {
+  color: var(--mint);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.fn-reach select,
+.impact-tools select {
+  background: var(--night);
+  color: var(--ink);
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+.arc-proof {
+  background: var(--night);
+  padding: 10px 14px 12px 19px;
+  border-bottom: 1px solid var(--edge);
+}
+.proof-heading {
+  color: var(--gray);
+  padding: 2px 0 6px;
+}
+.proof-heading span {
+  color: var(--accent);
+}
+.proof-hop + .proof-hop {
+  border-top: 1px dotted var(--line);
+  padding-top: 5px;
+  margin-top: 5px;
+}
+.proof-hop > span {
+  padding-left: 7px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.arc-proof button {
+  display: block;
+  text-align: left;
+  width: 100%;
+  padding: 4px 8px;
+  border-left: 2px solid var(--mint);
+}
+.arc-proof small {
+  font: 12px var(--mono);
+  color: var(--mint);
+}
+.arc-proof .proof-hop button:last-child {
+  border-color: var(--accent);
+}
+.arc-proof .proof-hop button:last-child small {
+  color: var(--accent);
+}
+@media (max-width: 360px) {
+  .hud .study nav button {
+    font-size: 12px;
+  }
+  .hud .study nav {
+    gap: 1px;
+  }
+  .hud .study header .icon {
+    width: 26px;
+  }
+}
+@media (max-width: 720px) {
+  .fn-impact {
+    height: 36px;
+  }
+  .fn-branch {
+    padding-block: 6px;
+  }
+  .fn-peer {
+    margin-block: 1px;
+  }
+  .fn-option {
+    min-height: 47px;
+    padding-block: 5px;
+  }
+}
+@media (max-width: 345px) {
+  .hud .building-card .inspect-actions {
+    gap: 4px;
+  }
+  .hud .building-card .sheet-links {
+    padding-inline: 5px;
+  }
+  .hud .building-card .inspect-actions .icon {
+    width: 31px;
+  }
+  .hud .building-card .inspect-actions .primary {
+    font-size: 13px;
+    padding-inline: 4px;
+    gap: 4px;
+  }
+}
