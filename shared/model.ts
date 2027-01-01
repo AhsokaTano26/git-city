@@ -8,6 +8,7 @@ export interface Commit {
   added: number
   edited: number
   removed: number
+  configs?: string[]
 }
 
 export type Theme = 'auto' | 'general' | 'harbor'
@@ -67,6 +68,21 @@ export interface Parcel {
   born: number
 }
 
+/** The index in a file's outline plus one. Zero denotes code outside a known function.
+ * IDs only identify functions within a single snapshot. */
+export interface Routine {
+  id: number
+  name: string
+  receiver?: string
+  line: number
+  end: number
+  local?: [target: number, line: number][]
+}
+export interface FileRoutines {
+  path: string
+  items: Routine[]
+}
+
 export interface Connection {
   from: string
   to: string
@@ -81,6 +97,8 @@ export interface Connection {
     receiver?: string
     callLine?: number
     callers?: [owner: number, site: number][]
+    targetId?: number
+    sites?: [ownerId: number, line: number][]
   }[]
 }
 
@@ -91,7 +109,9 @@ export interface Edit {
 
 export interface FileChange {
   index: number
-  kind: Edit['kind']
+  kind: Edit['kind'] | 'rename'
+  path?: string
+  oldPath?: string
 }
 
 export interface Snapshot {
@@ -106,6 +126,7 @@ export interface Snapshot {
   edits: Edit[]
   overflow?: { total: number; reason: 'count' | 'bytes' }
   business?: BusinessLink[]
+  routines?: FileRoutines[]
 }
 
 export interface OutlineItem {

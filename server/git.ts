@@ -10,6 +10,8 @@ import { manifestFor, manifestReader, manifestGroup, manifestNames } from './man
 
 export interface Change {
   meta: Commit
+  configs?: [string, string][]
+  moves?: [from: string, to: string][]
   /** Total omitted paths in this revision, independent of the size of its diff. */
   excludedGenerated?: number
   omissions?: Snapshot['omissions']
@@ -131,7 +133,8 @@ export async function readHistory(
     '--first-parent',
     '--diff-merges=first-parent',
     '--root',
-    '--no-renames',
+    '--find-renames=60%',
+    '-l1500',
     '--no-ext-diff',
     '--no-textconv',
     '--no-abbrev',
@@ -154,6 +157,32 @@ export async function readHistory(
     offset = end + 1
     return value
   }
+  function update(change: Change, path: string, oldMode: string, newMode: string, hash: string) {
+    if (scope) {
+      if (!scoped.has(change)) scoped.set(change, { direct: false, groups: new Set() })
+      const touched = scoped.get(change)!
+      if (path.startsWith(scope + '/')) touched.direct = true
+      else touched.groups.add(manifestGroup(path))
+    }
+    if (!regular(oldMode) && !regular(newMode)) return
+    const id = regular(newMode) ? hash : ''
+    if (
+      manifestNames.includes(basename(path)) &&
+      !generatedPath(path) &&
+      (inScope(path, scope) || paths.includes(path))
+    ) {
+      ;(change.configs ??= []).push([path, id])
+      if (id && !known.has(id)) unchecked.add(id)
+    }
+    if (!inScope(path, scope)) return
+    if (!language(path) && !extensionless(path)) {
+      const delta = Number(regular(newMode)) - Number(regular(oldMode))
+      if (delta) unsupported.set(change, (unsupported.get(change) ?? 0) + delta)
+      return
+    }
+    if (id && !generatedPath(path) && !known.has(id)) unchecked.add(id)
+    change.updates.push([path, id])
+  }
   while (offset < raw.length) {
     const token = next().trimStart()
     if (token[0] === '@') {
@@ -171,23 +200,13 @@ export async function readHistory(
     } else if (token[0] === ':') {
       const path = next()
       const change = history[history.length - 1]
-      if (scope) {
-        if (!scoped.has(change)) scoped.set(change, { direct: false, groups: new Set() })
-        const touched = scoped.get(change)!
-        if (path.startsWith(scope + '/')) touched.direct = true
-        else touched.groups.add(manifestGroup(path))
-      }
-      if (!inScope(path, scope)) continue
-      const [oldMode, newMode, , hash] = token.slice(1).split(' ')
-      if (!regular(oldMode) && !regular(newMode)) continue
-      if (!language(path) && !extensionless(path)) {
-        const delta = Number(regular(newMode)) - Number(regular(oldMode))
-        if (delta) unsupported.set(change, (unsupported.get(change) ?? 0) + delta)
-        continue
-      }
-      const id = regular(newMode) ? hash : ''
-      if (id && !generatedPath(path) && !known.has(id)) unchecked.add(id)
-      change.updates.push([path, id])
+      const [oldMode, newMode, , hash, status] = token.slice(1).split(' ')
+      if (status.startsWith('R')) {
+        const to = next()
+        update(change, path, oldMode, '000000', '')
+        update(change, to, '000000', newMode, hash)
+        ;(change.moves ??= []).push([path, to])
+      } else update(change, path, oldMode, newMode, hash)
     } else if (token) throw new UserError('Git 日志格式异常，请检查 Git 版本。')
   }
   // Path rules must not taint a blob reused in a handwritten location.
@@ -195,12 +214,35 @@ export async function readHistory(
     known.set(id, classify(bytes))
   }
   const changes = visibleHistory(history.reverse(), known, unsupported)
+  // Preserve the value of an ancestor config created before a scoped
+  // directory first appeared, without inventing an extra scoped commit.
+  const activeConfigs = new Map<string, string>()
+  for (const change of changes) {
+    if (!change.configs) continue
+    change.configs = change.configs.flatMap(([path, id]): [string, string][] => {
+      const kind = known.get(id)
+      const valid = (kind === 'visible' || kind === 'script') && (sizes?.get(id) ?? 0) <= 256 * 1024 ? id : ''
+      if (valid === (activeConfigs.get(path) ?? '')) return []
+      if (valid) activeConfigs.set(path, valid)
+      else activeConfigs.delete(path)
+      return [[path, valid]]
+    })
+    if (change.configs.length) change.meta.configs = change.configs.map(([path]) => path)
+  }
   if (!scope) return changes
+  const pendingConfigs = new Map<string, string>()
   const sources = new Map<string, Set<string>>()
   return changes.filter((change) => {
     const touched = scoped.get(change)
     if (!touched) return false
-    if (!touched.direct) return [...touched.groups].some((name) => sources.get(name)?.size)
+    if (!touched.direct && ![...touched.groups].some((name) => sources.get(name)?.size)) {
+      for (const [path, id] of change.configs ?? []) pendingConfigs.set(path, id)
+      return false
+    }
+    if (pendingConfigs.size) {
+      change.configs = [...pendingConfigs, ...(change.configs ?? [])]
+      pendingConfigs.clear()
+    }
     for (const [path, id] of change.updates) {
       const name = manifestFor(path)
       if (!name) continue
@@ -340,7 +382,8 @@ async function contributions(
     ...(scope ? ['--full-history', '--sparse'] : []),
     '--root',
     '--diff-merges=off',
-    '--no-renames',
+    '--find-renames=60%',
+    '-l1500',
     '--no-textconv',
     '--no-ext-diff',
     '--no-abbrev',
@@ -374,9 +417,10 @@ async function contributions(
       entry = parents.length < 2 ? { author, paths: [] } : undefined
       if (entry) columns[i].push(entry)
     } else if (token[0] === ':') {
-      const path = field()
+      const [, mode, before, id, status] = token.slice(1).split(' ')
+      const first = field()
+      const path = status.startsWith('R') ? field() : first
       if (!entry || !candidates.has(path)) continue
-      const [, mode, before, id] = token.slice(1).split(' ')
       if (!regular(mode) || id === before) continue
       if (known.has(id)) {
         if (kindFor(path, known.get(id)) === 'visible') entry.paths.push(path)
@@ -546,6 +590,7 @@ export function applyChange(tree: Map<string, string>, change: Change) {
 /** Store a sparse index rather than a full file tree for every single commit. */
 export class Timeline {
   changes: Change[]
+  readonly moves = new Map<number, Map<string, string>>()
   private checkpoints = new Map<number, Map<string, string>>()
   private last = -1
   private tree = new Map<string, string>()
@@ -557,9 +602,48 @@ export class Timeline {
     this.checkpoints.set(-1, new Map())
     const step = Math.max(128, Math.ceil(changes.length / 48))
     changes.forEach((entry, i) => {
+      // Never carry a file through an excluded or missing revision.
+      if (entry.meta.removed && entry.meta.added) {
+        const lost = new Map<string, string | null>(),
+          found = new Map<string, string | null>()
+        const removed = new Set<string>(),
+          added = new Set<string>()
+        for (const [path, id] of entry.updates) {
+          if (id && tree.has(path)) continue
+          const hash = id || tree.get(path)
+          if (!hash) continue
+          const pool = id ? found : lost
+          if (id) added.add(path)
+          else removed.add(path)
+          pool.set(hash, pool.has(hash) ? null : path)
+        }
+        const pairs = new Map<string, string>()
+        for (const [from, to] of entry.moves ?? []) {
+          if (!removed.has(from) || !added.has(to)) continue
+          const previous = tree.get(from)!
+          if (lost.get(previous) === null || found.get(previous) === null) continue
+          pairs.set(to, from)
+        }
+        const used = new Set(pairs.values())
+        for (const [hash, to] of found) {
+          const from = lost.get(hash)
+          if (to && from && !used.has(from) && !pairs.has(to)) pairs.set(to, from)
+        }
+        if (pairs.size) this.moves.set(i, pairs)
+      }
       applyChange(tree, entry)
       if (i % step === step - 1) this.checkpoints.set(i, new Map(tree))
     })
+  }
+
+  configAt(index: number) {
+    const result = new Map<string, string>()
+    for (let i = 0; i <= index; i++)
+      for (const [name, id] of this.changes[i].configs ?? []) {
+        if (id) result.set(name, id)
+        else result.delete(name)
+      }
+    return result
   }
 
   at(index: number) {

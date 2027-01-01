@@ -20,7 +20,7 @@ function histogram(commits: Commit[], size: number) {
   const n = Math.max(1, Math.min(size, commits.length))
   const totals = new Array<number>(n).fill(0)
   for (const [i, c] of commits.entries()) {
-    totals[Math.floor((i * n) / commits.length)] += c.added + c.edited + c.removed
+    totals[Math.floor((i * n) / commits.length)] += c.added + c.edited + c.removed + (c.configs?.length ?? 0)
   }
   const max = Math.max(1, ...totals)
   return totals.map((total) => ({ height: Math.round(10 + 90 * (total / max) ** 0.79), total }))
@@ -157,7 +157,7 @@ export function Timeline({ app, history, changes, merge, startTour }: Props) {
             <span>{current.message || '（无提交说明）'}</span>
             <FileDiff aria-hidden size={16} />
           </button>
-          {!!(current.added + current.edited + current.removed) && (
+          {!!(current.added + current.edited + current.removed || current.configs?.length) && (
             <button
               className="change-badge diff"
               title="本次建设与拆除"
@@ -166,6 +166,7 @@ export function Timeline({ app, history, changes, merge, startTour }: Props) {
               onClick={changes}
             >
               {current.added > 0 && <em className="positive">+{current.added}</em>}
+              {!!current.configs?.length && <span>配置 {current.configs.length}</span>}
               {current.edited > 0 && <span>~{current.edited}</span>}
               {current.removed > 0 && <em className="negative">−{current.removed}</em>}
             </button>
@@ -232,6 +233,7 @@ export function Timeline({ app, history, changes, merge, startTour }: Props) {
               <span>{commits[preview].message}</span>
               <small>
                 新建 {commits[preview].added}　修改 {commits[preview].edited}　拆除 {commits[preview].removed}
+                {!!commits[preview].configs?.length && '　配置 ' + commits[preview].configs.length}
               </small>
             </div>
           )}

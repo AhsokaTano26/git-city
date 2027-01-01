@@ -66,6 +66,7 @@ function SourceChanges({
   const visible = Math.ceil(window.innerHeight / height) + 45
   const number = (side: 'left' | 'right', n?: number) => {
     if (n === undefined) return <i />
+    if (data.config) return <i>{n}</i>
     const label = `打开 ${side === 'left' ? 'A' : 'B'} 版第 ${n} 行`
     return (
       <button title={label} aria-label={label} onClick={() => jump(side, n)}>
@@ -176,11 +177,11 @@ export function CodeDiff({
     oldPath: change.oldPath,
   })
   return (
-    <Dialog title="代码差异" className="diff-dialog" close={close}>
+    <Dialog title={data?.config ? '项目配置差异' : '代码差异'} className="diff-dialog" close={close}>
       <div className="diff-path">
         <DiffIcon size={17} />
         <code title={change.path}>
-          {change.oldPath ? change.oldPath + ' → ' : ''}
+          {change.oldPath || data?.oldPath ? (change.oldPath ?? data?.oldPath) + ' → ' : ''}
           {change.path}
         </code>
         <span>
@@ -193,7 +194,7 @@ export function CodeDiff({
           data={data}
           jump={(side, line) =>
             read(request[side], {
-              path: side === 'left' && change.oldPath ? change.oldPath : change.path,
+              path: side === 'left' ? (change.oldPath ?? data.oldPath ?? change.path) : change.path,
               line,
             })
           }

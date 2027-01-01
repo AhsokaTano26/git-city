@@ -12,13 +12,16 @@ export function activity(
   period: Period,
   contributions?: Contribution[][],
 ): Insights {
-  const tree = city.timeline.at(index)
+  city.timeline.at(index)
   const commits = city.revision.commits
   const start = period ? Math.max(0, index - period + 1) : 0
   const records = new Map<
     string,
     {
       born: number
+      bornPath: string
+      lastPath: string
+      integrated?: Set<Contribution>
       last: number
       changes: number
       touches: number
@@ -28,14 +31,20 @@ export function activity(
   >()
   for (let i = 0; i <= index; i++) {
     const author = commits[i].author
+    for (const [to, from] of city.timeline.moves.get(i) ?? []) {
+      const prior = records.get(from)
+      if (prior) records.set(to, prior)
+      records.delete(from)
+    }
     for (const [path, hash] of city.timeline.changes[i].updates) {
-      if (!tree.has(path)) continue
       if (!hash) {
         records.delete(path)
         continue
       }
       const record = records.get(path) ?? {
         born: i,
+        bornPath: path,
+        lastPath: path,
         last: i,
         changes: 0,
         touches: 0,
@@ -44,6 +53,7 @@ export function activity(
       }
       if (record.hash === hash) continue
       record.last = i
+      record.lastPath = path
       record.changes++
       record.hash = hash
       if (!contributions && i >= start) {
@@ -52,28 +62,27 @@ export function activity(
       }
       records.set(path, record)
     }
-  }
-  let integratedCommits: number | undefined
-  if (contributions) {
-    integratedCommits = 0
-    for (let i = start; i <= index; i++) {
-      for (const { author, paths } of contributions[i]) {
-        let included = false
-        for (const path of paths) {
+    if (contributions && i >= start) {
+      for (const entry of contributions[i] ?? []) {
+        for (const path of entry.paths) {
           const record = records.get(path)
-          if (!record || i < record.born) continue
-          included = true
+          if (!record) continue
           record.touches++
-          record.authors.set(author, 1 + (record.authors.get(author) ?? 0))
+          record.authors.set(entry.author, 1 + (record.authors.get(entry.author) ?? 0))
+          ;(record.integrated ??= new Set()).add(entry)
         }
-        if (included) integratedCommits++
       }
     }
   }
-  const files = [...records].map(([path, { born, last, changes, touches, authors }]) => ({
+  const included = new Set<Contribution>()
+  if (contributions) for (const r of records.values()) for (const c of r.integrated ?? []) included.add(c)
+  const integratedCommits = contributions ? included.size : undefined
+  const files = [...records].map(([path, { born, bornPath, last, lastPath, changes, touches, authors }]) => ({
     path,
     born,
+    ...(bornPath !== path ? { bornPath } : {}),
     last,
+    ...(lastPath !== path ? { lastPath } : {}),
     changes,
     touches,
     authors: [...authors].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
@@ -195,6 +204,12 @@ export class Review {
       }
     }
     for (const path of removed) changes.push({ path, kind: 'remove', before: before.get(path), after: 0 })
+    const oldConfigs = a.city.timeline.configAt(a.index),
+      newConfigs = b.city.timeline.configAt(b.index)
+    for (const path of new Set([...oldConfigs.keys(), ...newConfigs.keys()])) {
+      if (oldConfigs.get(path) !== newConfigs.get(path) && !previous.has(path) && !current.has(path))
+        changes.push({ path, kind: 'config' })
+    }
     changes.sort((a, b) => a.path.localeCompare(b.path))
     return {
       left: old,
@@ -208,8 +223,15 @@ export class Review {
   }
   async diff(left: Endpoint, right: Endpoint, path: string, oldPath?: string): Promise<FileDiff> {
     const [a, b] = await Promise.all([this.point(left), this.point(right)])
-    const before = a.city.timeline.at(a.index).get(oldPath ?? path)
-    const after = b.city.timeline.at(b.index).get(path)
+    if (!oldPath && a.city === b.city && a.index === b.index - 1)
+      oldPath = b.city.timeline.moves.get(b.index)?.get(path)
+    let before = a.city.timeline.at(a.index).get(oldPath ?? path)
+    let after = b.city.timeline.at(b.index).get(path)
+    const config = !before && !after && !oldPath
+    if (config) {
+      before = a.city.timeline.configAt(a.index).get(path)
+      after = b.city.timeline.configAt(b.index).get(path)
+    }
     if (!before && !after) throw new UserError('这两个版本都没有该文件。')
     const ids = [...new Set([before, after].filter((id): id is string => !!id))]
     const data = await this.root.project.blobs(ids)
@@ -219,10 +241,11 @@ export class Review {
     // Keep worst-case work bounded for very different, machine-sized sources.
     // Always return the complete two versions if the exact edit path is costly.
     const parts = diffLines(old, next, { timeout: 220, maxEditLength: 5000 })
-    if (!parts) return { path, oldPath, parts: [], tooLarge: true, fallback: [old, next] }
+    if (!parts) return { path, oldPath, config, parts: [], tooLarge: true, fallback: [old, next] }
     return {
       path,
       oldPath,
+      ...(config ? { config: true } : {}),
       parts: parts.map((v) => ({ kind: v.added ? 'add' : v.removed ? 'remove' : 'same', text: v.value })),
     }
   }

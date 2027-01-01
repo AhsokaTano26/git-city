@@ -31,7 +31,17 @@ export function RouteChooser({
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean)
     return words.length
       ? roads.filter((r) => {
-          const fields = (r.from + ' ' + r.to + ' ' + r.name).toLowerCase()
+          const fields = (
+            r.from +
+            ' ' +
+            r.to +
+            ' ' +
+            r.name +
+            ' L' +
+            (r.line ?? '') +
+            ' L' +
+            (r.targetLine ?? '')
+          ).toLowerCase()
           return words.every((word) => fields.includes(word))
         })
       : roads
@@ -95,7 +105,8 @@ export function RouteChooser({
                 </b>
                 <small>
                   {r.from}
-                  {r.line ? ' · L' + r.line : ''}　→　{r.to}
+                  {r.line ? ' · L' + r.line : ''}
+                  {r.occurrence && ' · 第 ' + r.occurrence + ' 处'}　→　{r.to}
                   {r.targetLine ? ' · L' + r.targetLine : ''}
                 </small>
               </span>

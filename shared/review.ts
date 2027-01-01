@@ -15,7 +15,7 @@ export interface ComparisonRequest {
 export interface Delta {
   path: string
   oldPath?: string
-  kind: 'add' | 'edit' | 'remove' | 'rename' | 'mode'
+  kind: 'add' | 'edit' | 'remove' | 'rename' | 'mode' | 'config'
   before?: number
   after?: number
   modeChanged?: boolean
@@ -52,6 +52,7 @@ export interface DiffPart {
 export interface FileDiff {
   path: string
   oldPath?: string
+  config?: boolean
   parts: DiffPart[]
   tooLarge?: boolean
   /** A large unrelated pair is shown as two complete texts. */
@@ -60,6 +61,8 @@ export interface FileDiff {
 export interface Activity {
   path: string
   born: number
+  bornPath?: string
+  lastPath?: string
   last: number
   changes: number
   touches: number

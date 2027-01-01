@@ -1,3 +1,4 @@
+import type { Trace } from './routines.ts'
 import ts from 'typescript'
 import { posix } from 'node:path'
 import type { BusinessLink, Connection, DocumentContent, OutlineItem, SourceFile } from '../shared/model.ts'
@@ -24,12 +25,20 @@ export interface Usage {
   reexport?: boolean
   scope?: [startLine: number, endLine: number]
 }
-export type Call = { receiver: string; name: string; line: number; owner?: number; instance?: boolean }
+export type Call = {
+  receiver: string
+  name: string
+  line: number
+  owner?: number
+  instance?: boolean
+  offset?: number
+}
 
 export interface Parsed {
   language: string
   analysis: NonNullable<SourceFile['analysis']>
   entry?: boolean
+  spans?: Map<number, { start: number; stop: number; last: number }>
   namespace?: string
   bases?: Map<string, string[]>
   // Nested declarations stay in the reader outline, never in the public symbol index.
@@ -133,6 +142,12 @@ function parseScript(path: string, source: string, out: Parsed) {
     if (ts.findAncestor(node.parent, ts.isFunctionLike)) (out.nested ??= new Set()).add(out.outline.length)
     if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && !node.body)
       (out.prototypes ??= new Set()).add(out.outline.length)
+    if (kind === 'function')
+      (out.spans ??= new Map()).set(out.outline.length, {
+        start: node.getStart(tree),
+        stop: node.end,
+        last: tree.getLineAndCharacterOfPosition(Math.max(0, node.end - 1)).line + 1,
+      })
     out.outline.push({ name, line: line(node), kind, ...(receiver ? { receiver } : {}) })
   }
   const addImport = (spec: string, bindings: Usage['bindings'] = [], reexport = false, at?: number) =>
@@ -382,7 +397,7 @@ function parseScript(path: string, source: string, out: Parsed) {
       const arg = node.arguments?.[0]
       const type = ts.isPropertyAccessExpression(callee) ? instanceType(callee) : undefined
       const owner = ts.findAncestor(node, ts.isFunctionLike)
-      const at = owner ? { owner: line(owner) } : {}
+      const at = { offset: callee.getStart(tree), ...(owner ? { owner: line(owner) } : {}) }
       if (type && ts.isPropertyAccessExpression(callee)) {
         out.calls.push({
           name: callee.name.text,
@@ -402,7 +417,12 @@ function parseScript(path: string, source: string, out: Parsed) {
         // A factory pattern used in early releases of many JavaScript libraries.
         const binding = '\0factory' + node.pos
         addImport(commonJs(callee)!, [[binding, 'default']])
-        out.calls.push({ name: 'default', receiver: binding, line: line(node) })
+        out.calls.push({ name: 'default', receiver: binding, line: line(node), ...at })
+      } else if (
+        ts.isPropertyAccessExpression(callee) &&
+        callee.expression.kind === ts.SyntaxKind.ThisKeyword
+      ) {
+        out.calls.push({ name: callee.name.text, receiver: 'this', line: line(callee.name), ...at })
       } else if (ts.isIdentifier(callee) && !shadowed(node, callee.text))
         out.calls.push({ name: callee.text, receiver: '', line: line(node), ...at })
       else if (
@@ -449,6 +469,7 @@ export function connect(
   modules = new Map<string, string>(),
   alias?: PathResolver,
   packages?: Packages,
+  trace?: Trace,
 ) {
   const goLinks: Connection[] = []
   const business: BusinessLink[] = []
@@ -456,10 +477,10 @@ export function connect(
   connectContracts(files, parsed, business)
   const goFiles = files.filter((f) => f.language === 'Go')
   if (goFiles.length) {
-    connectGo(goFiles, parsed, modules, goLinks, occurrences, business)
+    connectGo(goFiles, parsed, modules, goLinks, occurrences, business, trace)
     files = files.filter((f) => f.language !== 'Go')
   }
-  const polyglot = connectModules(files, parsed, occurrences, packages)
+  const polyglot = connectModules(files, parsed, occurrences, packages, trace)
   const paths = new Map(files.map((file) => [file.path, file.language]))
   files = files.filter(
     (file) => scriptLang.has(file.language) || ['Thrift', 'Protobuf'].includes(file.language),
@@ -587,7 +608,7 @@ export function connect(
       if (item.reexport) continue
       for (const [key, imported] of item.bindings) bound.set(key, { targets: item.targets, imported })
     }
-    for (const { name, receiver, line, owner, instance } of calls) {
+    for (const { name, receiver, line, owner, instance, offset } of calls) {
       const [alias, qualifiedClass] = receiver.split('.')
       const binding = bound.get(alias || name)
       if (!binding) continue
@@ -637,6 +658,7 @@ export function connect(
           )
             road.declarations.push({ name: member, line: targetLine, ...typed })
         }
+        if (targetLine) trace?.(f.path, target, member, targetLine, line, offset, type, owner)
         entries.push({
           target,
           name: member,

@@ -15,25 +15,33 @@ export function FileHistory({
   view: View
   path: string
   pending: boolean
-  compare: (index: number) => void
-  visit: (index: number) => void
+  compare: (change: FileChange) => void
+  visit: (index: number, path: string) => void
 }) {
   const { revision, frame } = view
   const [items, setItems] = useState<FileChange[]>()
   const [fail, setFail] = useState('')
+  const [follow, setFollow] = useState(true)
   const [radius, setRadius] = useState(40)
   const active = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     const request = new AbortController()
-    post<FileChange[]>('file-history', { session: revision.session, path }, request.signal)
-      .then((data) => {
-        if (!request.signal.aborted) setItems(data.reverse())
-      })
-      .catch((e) => {
-        if (!request.signal.aborted) setFail(e.message)
-      })
+    setItems(undefined)
+    setFail('')
+    if (!pending)
+      post<FileChange[]>(
+        'file-history',
+        { session: revision.session, path, index: follow ? frame.index : undefined },
+        request.signal,
+      )
+        .then((data) => {
+          if (!request.signal.aborted) setItems(data.reverse())
+        })
+        .catch((e) => {
+          if (!request.signal.aborted) setFail(e.message)
+        })
     return () => request.abort()
-  }, [path, revision.session])
+  }, [path, revision.session, frame.index, follow, pending])
   useEffect(() => {
     active.current?.scrollIntoView({ block: 'center' })
   }, [items, frame.index])
@@ -44,7 +52,13 @@ export function FileHistory({
   return (
     <div className="file-history">
       <div className="file-log-info">
-        <b>该路径共 {items.length.toLocaleString()} 次变更</b>
+        <b>
+          {follow ? '这栋建筑' : '该路径'}共 {items.length.toLocaleString()} 次变更
+        </b>
+        <label className="follow-moves">
+          <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />{' '}
+          跟随文件迁址
+        </label>
         <span>选取版本会同步时间轴。拆除记录打开删除前的源码。</span>
       </div>
       {first > 0 && (
@@ -52,7 +66,8 @@ export function FileHistory({
           查看更多新版本
         </button>
       )}
-      {items.slice(first, last).map(({ index, kind }, i) => {
+      {items.slice(first, last).map((item, i) => {
+        const { index, kind, oldPath } = item
         const commit = revision.commits[index]
         const same = first + i === current
         return (
@@ -63,23 +78,28 @@ export function FileHistory({
               ref={same ? active : undefined}
               className={same ? 'current' : ''}
               aria-current={same ? 'true' : undefined}
-              onClick={() => visit(kind === 'remove' ? index - 1 : index)}
+              onClick={() => visit(kind === 'remove' ? index - 1 : index, item.path ?? path)}
             >
               <span>
                 <small>
                   <strong className={'edit-' + kind}>
-                    {{ add: '新建', edit: '修改', remove: '拆除' }[kind]}
+                    {{ add: '新建', edit: '修改', remove: '拆除', rename: '迁址' }[kind]}
                   </strong>
                   {date(commit.time)}　{commit.id.slice(0, 7)}
                 </small>
                 <b>{commit.message || '（无提交说明）'}</b>
+                {oldPath && (
+                  <small className="move-path">
+                    {oldPath} → {item.path}
+                  </small>
+                )}
               </span>
             </button>
             {index > 0 && (
               <IconButton
                 label={'查看差异 ' + commit.id.slice(0, 7)}
                 disabled={pending}
-                onClick={() => compare(index)}
+                onClick={() => compare(item)}
               >
                 <FileDiff size={16} />
               </IconButton>

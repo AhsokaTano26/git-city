@@ -4,7 +4,7 @@ export type Story = { mode: 'story'; index: number; before?: boolean }
 export type Corridor = { mode: 'route'; id?: string; back?: Story; origin?: string }
 export type Presentation = Story | Corridor
 
-export const changed = (c: Commit) => !!(c.added || c.edited || c.removed)
+export const changed = (c: Commit) => !!(c.added || c.edited || c.removed || c.configs?.length)
 export function storyAt(revision: Revision, index: number, highlight = false): Story | undefined {
   const chapters = revision.chapters
   if (!chapters.length) return

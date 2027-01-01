@@ -312,7 +312,7 @@ export function CommitDialog({ app, close }: { app: RepositoryState; close: () =
       .map((c, i) => ({ c, i }))
       .filter(
         ({ c }) =>
-          (!showChanges || c.added + c.edited + c.removed > 0) &&
+          (!showChanges || c.added + c.edited + c.removed > 0 || !!c.configs?.length) &&
           (!q ||
             c.id.startsWith(q) ||
             c.message.toLowerCase().includes(q) ||
@@ -375,6 +375,7 @@ export function CommitDialog({ app, close }: { app: RepositoryState; close: () =
             </span>
             <span className="diff" title="新建 / 修改 / 拆除">
               <em>+{c.added}</em> ~{c.edited} <em>−{c.removed}</em>
+              {!!c.configs?.length && <small> 配置 {c.configs.length}</small>}
             </span>
           </button>
         ))}
@@ -443,7 +444,18 @@ export function ChangeDialog({
             <ChevronRight size={16} />
           </button>
         ))}
-        {!frame.edits.length && <p>这次提交没有改变当前范围内的源码建筑。</p>}
+        {commit.configs?.map((path) => (
+          <button key={path} onClick={compare} title={path}>
+            <strong>配置</strong>
+            <span>
+              <b>{base(path)}</b>
+              <small>{folder(path)}</small>
+            </span>
+            <small>对比版本</small>
+            <ChevronRight size={16} />
+          </button>
+        ))}
+        {!frame.edits.length && !commit.configs?.length && <p>这次提交没有改变当前范围内的源码建筑。</p>}
       </div>
       {removed && <p>选择已拆除的建筑，会跳到删除前的提交并定位原文件。</p>}
       <button title="浏览全部提交" className="minor" onClick={history}>

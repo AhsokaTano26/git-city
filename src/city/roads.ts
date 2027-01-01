@@ -9,6 +9,7 @@ export interface CallRoad {
   line?: number
   targetLine?: number
   inferred?: boolean
+  occurrence?: number
 }
 
 export function roadID(edge: Pick<Connection, 'from' | 'to'>) {
@@ -42,16 +43,34 @@ export function callRoads(frame: Snapshot) {
   const seen = new Set<string>()
   for (const link of links) {
     const { from, to, inferred } = link
-    const add = (name: string, line?: number, targetLine?: number) => {
-      const id = [from, to, name, line, targetLine].join('\0')
+    const add = (name: string, line?: number, targetLine?: number, occurrence = 1) => {
+      const id = [from, to, name, line, targetLine].join('\0') + (occurrence > 1 ? '\0' + occurrence : '')
       if (seen.has(id)) return
       seen.add(id)
-      roads.push({ id, from, to, name, line, targetLine, inferred })
+      roads.push({
+        id,
+        from,
+        to,
+        name,
+        line,
+        targetLine,
+        inferred,
+        ...(occurrence > 1 ? { occurrence } : {}),
+      })
     }
     const missing = new Set(link.names)
     for (const d of link.declarations ?? []) {
       missing.delete(d.name)
       const name = (d.receiver ? d.receiver + '.' : '') + d.name
+      if (d.sites?.length) {
+        const repeats = new Map<number, number>()
+        for (const [, line] of d.sites) {
+          const nth = (repeats.get(line) ?? 0) + 1
+          repeats.set(line, nth)
+          add(name, line, d.line, nth)
+        }
+        continue
+      }
       add(name, d.callLine, d.line)
       for (const [, line] of d.callers ?? []) add(name, line, d.line)
     }

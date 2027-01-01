@@ -1,6 +1,6 @@
 {
   "name": "git-city",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "private": true,
   "type": "module",
   "description": "Turn local Git history into an explorable 3D city.",

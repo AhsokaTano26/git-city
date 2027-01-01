@@ -106,7 +106,7 @@ export function api(initialPath?: string) {
     if (url === '/api/activity')
       return review.insights(data.index ?? -1, data.period ?? 0, !!data.includeMerged)
     if (url === '/api/frame') return city.frame(data.index ?? -1)
-    if (url === '/api/file-history') return city.fileHistory(data.path ?? '')
+    if (url === '/api/file-history') return city.fileHistory(data.path ?? '', data.index)
     if (url === '/api/excerpt') return city.excerpt(data.index ?? -1, data.path ?? '', data.line ?? 0)
     if (url === '/api/source') return city.source(data.index ?? -1, data.path ?? '')
     throw new UserError('接口不存在。')

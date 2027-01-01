@@ -149,7 +149,13 @@ export function Health({ engine, view, state, set, atlas, seek, mark, path, read
                 <div>
                   <dt>建成</dt>
                   <dd>
-                    <button title="回到建成版本" onClick={() => seek(chosen.born)}>
+                    <button
+                      title="回到建成版本"
+                      onClick={() => {
+                        if (chosen.bornPath) mark(chosen.bornPath)
+                        seek(chosen.born)
+                      }}
+                    >
                       {stamp(chosen.born)} <ChevronRight size={14} />
                     </button>
                   </dd>
@@ -157,7 +163,13 @@ export function Health({ engine, view, state, set, atlas, seek, mark, path, read
                 <div>
                   <dt>最近修改</dt>
                   <dd>
-                    <button title="回到最近修改的版本" onClick={() => seek(chosen.last)}>
+                    <button
+                      title="回到最近修改的版本"
+                      onClick={() => {
+                        if (chosen.lastPath) mark(chosen.lastPath)
+                        seek(chosen.last)
+                      }}
+                    >
                       {stamp(chosen.last)} <ChevronRight size={14} />
                     </button>
                   </dd>

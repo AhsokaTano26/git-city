@@ -488,6 +488,15 @@ function Stops({
                 <CodeXml size={14} />
                 {line ? 'L' + line : '源码'}
               </button>
+              {next?.via?.map((helper) => (
+                <button
+                  key={helper.id}
+                  title={'经同文件函数 ' + helper.name}
+                  onClick={() => read(path, helper.line)}
+                >
+                  经 {helper.name} · L{helper.line}
+                </button>
+              ))}
               {other && (
                 <button onClick={() => read(path, other)}>
                   {next.kind === 'call' || next.kind === 'rpc' ? '调用' : '出发'} L{other}

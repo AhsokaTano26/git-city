@@ -1,3 +1,4 @@
+import type { Trace } from '../routines.ts'
 import { posix } from 'node:path'
 import type { Call, Parsed, Usage } from '../analysis.ts'
 import type { Packages } from '../manifests.ts'
@@ -97,6 +98,7 @@ export function connectModules(
   parsed: Map<string, Parsed>,
   occurrences: Map<string, DocumentContent['occurrences']>,
   packages?: Packages,
+  trace?: Trace,
 ) {
   const sources = files.filter(
     (file) =>
@@ -291,6 +293,7 @@ export function connectModules(
       road.declarations ??= []
       if (!road.declarations.some((d) => d.line === line && d.name === name))
         road.declarations.push({ name, line, ...(receiver ? { receiver } : {}) })
+      trace?.(from, target.path, name, line, call.line, call.offset, receiver, call.owner)
       sites.push({
         target: target.path,
         name,

@@ -67,6 +67,12 @@ export class Facts {
     const index = this.out.outline.length
     if (this.owner) (this.out.nested ??= new Set()).add(index)
     if (options.prototype) (this.out.prototypes ??= new Set()).add(index)
+    if (kind === 'function' && !options.prototype)
+      (this.out.spans ??= new Map()).set(index, {
+        start: n.startIndex,
+        stop: options.end ?? n.endIndex,
+        last: n.endPosition.row + 1,
+      })
     this.out.outline.push({ name, line: line(id), kind, ...(receiver ? { receiver } : {}) })
     const region = { end: options.end ?? n.endIndex, name, line: line(id) }
     if (kind === 'class') this.types.push(region)
@@ -108,7 +114,13 @@ export class Facts {
       parts[0] = type
     }
     const owner = this.owner
-    this.out.calls.push({ name, receiver: parts.join('.'), line: line(n), ...(owner ? { owner } : {}) })
+    this.out.calls.push({
+      name,
+      offset: n.startIndex,
+      receiver: parts.join('.'),
+      line: line(n),
+      ...(owner ? { owner } : {}),
+    })
   }
 }
 

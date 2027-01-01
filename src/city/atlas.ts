@@ -1,9 +1,9 @@
 import {
   base,
   folder,
-  type BusinessLink,
   type Connection,
   type Snapshot,
+  type Routine,
   type SourceFile,
 } from '../../shared/model.ts'
 import { isTest } from '../../shared/zoning.ts'
@@ -114,6 +114,10 @@ export type Hop = {
   targetLine?: number
   callerLine?: number
   callers?: [number, number][]
+  sites?: [number, number][]
+  targetId?: number
+  routines?: Routine[]
+  via?: Routine[]
   inferred?: boolean
 }
 export type Journey = {
@@ -129,18 +133,31 @@ export type Journey = {
 /** A contract may have many methods and many consumers. Only join at
  * matching declaration lines, and never guess between several handlers. */
 export function journeys(frame: Snapshot, atlas: Atlas) {
-  const contracts = frame.business ?? []
-  const incoming = new Map<string, BusinessLink[]>(),
-    outgoing = new Map<string, BusinessLink[]>()
-  const add = (index: Map<string, BusinessLink[]>, key: string, link: BusinessLink) => {
+  const defs = new Map(frame.routines?.map((r) => [r.path, r.items]))
+  function identify(path: string, line?: number) {
+    const options = defs.get(path)?.filter((r) => r.line === line)
+    return options?.length === 1 ? options[0].id : undefined
+  }
+  const contracts: Hop[] = (frame.business ?? []).map((edge) => {
+    const caller = identify(edge.from, edge.callerLine)
+    return {
+      ...edge,
+      routines: defs.get(edge.from),
+      targetId: identify(edge.to, edge.targetLine),
+      sites: caller ? [[caller, edge.line]] : undefined,
+    }
+  })
+  const incoming = new Map<string, Hop[]>(),
+    outgoing = new Map<string, Hop[]>()
+  const add = (index: Map<string, Hop[]>, key: string, link: Hop) => {
     if (!index.has(key)) index.set(key, [])
     index.get(key)!.push(link)
   }
   const key = (path: string, line: number) => path + '\0' + line
   for (const edge of contracts) {
     if (edge.kind !== 'implements') continue
-    add(incoming, key(edge.to, edge.targetLine), edge)
-    add(outgoing, key(edge.from, edge.line), edge)
+    add(incoming, key(edge.to, edge.targetLine!), edge)
+    add(outgoing, key(edge.from, edge.line!), edge)
   }
   const result: Journey[] = []
   function journey(edge: Hop, steps: Hop[] = [edge]) {
@@ -170,7 +187,7 @@ export function journeys(frame: Snapshot, atlas: Atlas) {
       continue
     }
     const before = edge.callerLine ? incoming.get(key(edge.from, edge.callerLine)) : undefined
-    const after = outgoing.get(key(edge.to, edge.targetLine))?.filter((l) => l.name === edge.name)
+    const after = outgoing.get(key(edge.to, edge.targetLine!))?.filter((l) => l.name === edge.name)
     journey(edge, [...(before?.length === 1 ? before : []), edge, ...(after?.length === 1 ? after : [])])
   }
   for (const link of frame.links) {
@@ -183,6 +200,9 @@ export function journeys(frame: Snapshot, atlas: Atlas) {
         line: d.callLine,
         targetLine: d.line,
         callers: d.callers,
+        sites: d.sites,
+        targetId: d.targetId,
+        routines: defs.get(link.from),
         callerLine: d.callers?.[0]?.[0],
       })
     }
@@ -217,6 +237,31 @@ export function journeyMap(route: Journey | undefined, at: string | undefined): 
   return { colors, notes, route: links, labels: false }
 }
 
+// Search inside one building before stepping onto another road. Keep one
+// predecessor per function so cycles terminate and helpers cost no extra stops.
+function transfers(items: Routine[], id: number) {
+  const byId = new Map(items.map((f) => [f.id, f]))
+  const previous = new Map([[id, 0]]),
+    queue = [id]
+  for (const current of queue) {
+    for (const [next] of byId.get(current)?.local ?? []) {
+      if (previous.has(next)) continue
+      previous.set(next, current)
+      queue.push(next)
+    }
+  }
+  return (sites: [number, number][]) => {
+    const site = sites.find(([owner]) => owner === id) ?? sites.find(([owner]) => previous.has(owner))
+    if (!site) return
+    const via: Routine[] = []
+    for (let step = site[0]; step && step !== id; step = previous.get(step) ?? 0) {
+      const f = byId.get(step)
+      if (f) via.push(f)
+    }
+    return { via: via.reverse(), line: site[1], callerLine: byId.get(site[0])?.line }
+  }
+}
+
 /** Directed file-level navigation. Each IDL operation is a different
  * vertex: entering one service method cannot exit via another method. */
 export function planJourney(
@@ -243,6 +288,7 @@ export function planJourney(
   for (let i = 0; i < queue.length; i++) {
     const node = queue[i],
       via = node.via
+    let reachable: ReturnType<typeof transfers> | undefined
     for (const link of adjacency.get(node.path) ?? []) {
       if (
         via?.kind === 'rpc' &&
@@ -250,7 +296,12 @@ export function planJourney(
       )
         continue
       let hop = link
-      if (
+      if (via?.targetId && link.sites && (link.kind === 'call' || link.kind === 'rpc')) {
+        reachable ??= transfers(link.routines ?? [], via.targetId)
+        const move = reachable(link.sites)
+        if (!move) continue
+        hop = { ...link, ...move }
+      } else if (
         via?.targetLine &&
         (link.kind === 'call' || link.kind === 'rpc') &&
         link.callerLine &&

@@ -12,7 +12,7 @@ import { chapters } from './story.ts'
 import type { Project } from './git.ts'
 import { language } from './languages.ts'
 import { document } from './notebooks.ts'
-import { ownerAt } from './go.ts'
+import { routineIndex } from './routines.ts'
 import { connect, parseFile } from './analysis.ts'
 import type { Parsed } from './analysis.ts'
 import { randomUUID } from 'node:crypto'
@@ -243,32 +243,16 @@ export class City {
       if (!this.project.demo && this.project.scope) item.relative = path.slice(this.project.scope.length + 1)
       files.push(item)
     }
+    const indexer = routineIndex(parsed)
     const { links, occurrences, business } = connect(
       files,
       parsed,
       config?.modules,
       config?.resolve,
       config?.packages,
+      indexer.trace,
     )
-    // Index call sites once. Several handlers can call the same method.
-    const definitions = new Map(
-      links
-        .filter((l) => l.declarations?.length)
-        .map((l) => [l.from + '\0' + l.to, new Map(l.declarations!.map((d) => [d.name + '\0' + d.line, d]))]),
-    )
-    for (const [path, calls] of occurrences) {
-      const go = parsed.get(path)?.go
-      for (const site of calls) {
-        if (!site.targetLine) continue
-        const d = definitions.get(path + '\0' + site.target)?.get(site.name + '\0' + site.targetLine)
-        if (!d) continue
-        d.callLine ??= site.line
-        const source = go ? ownerAt(go, site.line) : site.owner
-        if (!source) continue
-        d.callers ??= []
-        if (d.callers.at(-1)?.[0] !== source) d.callers.push([source, site.line])
-      }
-    }
+    indexer.attach(links)
     const inbound = new Map<string, Set<string>>()
     for (const { from, to } of links) {
       if (!inbound.has(to)) inbound.set(to, new Set())
@@ -282,6 +266,7 @@ export class City {
         index,
         files,
         links,
+        routines: indexer.routines,
         business,
         edits,
         excludedGenerated: change.excludedGenerated ?? 0,
@@ -296,9 +281,47 @@ export class City {
     return (await this.analyze(index)).snapshot
   }
 
-  /** Path-based history uses exactly the same first-parent edits as the map. */
-  fileHistory(path: string): FileChange[] {
+  /** An index identifies the exact lifetime to follow. Omitting it retains
+   * the path-only query for users investigating reused addresses. */
+  fileHistory(path: string, at?: number): FileChange[] {
     const events: FileChange[] = []
+    if (at !== undefined) {
+      if (!this.timeline.at(at).has(path)) return []
+      let current = path
+      // Stop at the preceding deletion, even if the same name was once used.
+      for (let i = at; i >= 0; i--) {
+        const change = this.timeline.changes[i]
+        const entry = change.updates.find(([p]) => p === current)
+        if (!entry) continue
+        if (!entry[1]) break
+        const oldPath = this.timeline.moves.get(i)?.get(current)
+        events.push({
+          index: i,
+          path: current,
+          kind: oldPath ? 'rename' : 'edit',
+          ...(oldPath ? { oldPath } : {}),
+        })
+        if (oldPath) current = oldPath
+      }
+      events.reverse()
+      if (events.length && events[0].kind === 'edit') events[0].kind = 'add'
+      current = path
+      for (let i = at + 1; i < this.timeline.changes.length; i++) {
+        const update = this.timeline.changes[i].updates.find(([p]) => p === current)
+        if (!update) continue
+        if (update[1]) events.push({ index: i, path: current, kind: 'edit' })
+        else {
+          const next = [...(this.timeline.moves.get(i) ?? [])].find(([, old]) => old === current)?.[0]
+          if (!next) {
+            events.push({ index: i, path: current, kind: 'remove' })
+            break
+          }
+          events.push({ index: i, path: next, oldPath: current, kind: 'rename' })
+          current = next
+        }
+      }
+      return events
+    }
     let present = false
     for (const [index, change] of this.timeline.changes.entries()) {
       const update = change.updates.find(([name]) => name === path)

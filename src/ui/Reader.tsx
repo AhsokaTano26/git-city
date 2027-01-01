@@ -140,7 +140,7 @@ export default function Reader({
 }) {
   const { frame, revision } = view
   const commit = revision.commits[frame.index]
-  const [diffIndex, compare] = useState<number>()
+  const [delta, compare] = useState<{ index: number; path?: string; oldPath?: string }>()
   const [history, setHistory] = useState<Address[]>([{ path: initial, line: initialLine }])
   const { path, symbol, line: targetLine } = history[history.length - 1]
   const [content, setContent] = useState<DocumentContent>()
@@ -302,7 +302,11 @@ export default function Reader({
             </span>
             <div className="reader-tools">
               {frame.index > 0 && (
-                <IconButton label="与上一提交比较" disabled={pending} onClick={() => compare(frame.index)}>
+                <IconButton
+                  label="与上一提交比较"
+                  disabled={pending}
+                  onClick={() => compare({ index: frame.index, path })}
+                >
                   <FileDiff size={19} />
                 </IconButton>
               )}
@@ -358,11 +362,11 @@ export default function Reader({
                     view={view}
                     pending={pending}
                     compare={compare}
-                    visit={(index) => {
+                    visit={(index, location) => {
                       if (index < 0) return
-                      setHistory([{ path }])
+                      setHistory([{ path: location }])
                       setSidebar(false)
-                      travel(index, path)
+                      travel(index, location)
                     }}
                   />
                 ) : tab === '大纲' ? (
@@ -390,6 +394,9 @@ export default function Reader({
                       const target = out ? link.to : link.from
                       const other = guide.byPath.get(target)
                       const decls = tab === '调用' ? link.declarations : undefined
+                      const targets = decls?.flatMap((d) =>
+                        !out && d.sites?.length ? d.sites.map(([, line]) => ({ ...d, callLine: line })) : [d],
+                      )
                       const destination = (d: NonNullable<typeof decls>[number]) =>
                         out ? d.line : d.callLine
                       return (
@@ -421,11 +428,11 @@ export default function Reader({
                               </small>
                             </span>
                           </button>
-                          {decls && decls.length > 1 && (
+                          {targets && targets.length > 1 && (
                             <div className="declarations">
-                              {decls.map((d) => (
+                              {targets.map((d, j) => (
                                 <button
-                                  key={d.name + d.line}
+                                  key={d.name + d.line + '-' + j}
                                   onClick={() => follow({ path: target, line: destination(d) })}
                                 >
                                   <i className="kind">ƒ</i>
@@ -533,17 +540,17 @@ export default function Reader({
           </footer>
         </section>
       </dialog>
-      {diffIndex !== undefined && (
+      {delta !== undefined && (
         <CodeDiff
           session={revision.session}
-          request={previousPair(view, diffIndex)}
-          change={{ path }}
+          request={previousPair(view, delta.index)}
+          change={{ path: delta.path ?? path, oldPath: delta.oldPath }}
           read={(version, target) => {
             const index = revision.commits.findIndex((c) => c.id === version.id)
             if (index < 0) return
             compare(undefined)
             setTab('大纲')
-            if (index === frame.index) jump(target.line ?? 1)
+            if (index === frame.index && target.path === path) jump(target.line ?? 1)
             else {
               setHistory([target])
               setSidebar(false)

@@ -173,6 +173,26 @@
   color: var(--gray);
   font: 400 12px/1.55 var(--sans);
 }
+.follow-moves {
+  color: var(--mint);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-height: 30px;
+}
+.follow-moves input {
+  margin: 0;
+  accent-color: var(--mint);
+}
+.reader-body .file-event .move-path {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin-top: 4px;
+}
+.edit-rename {
+  color: #c1baff;
+}
 .file-log-info b {
   color: var(--ink);
   font-weight: 630;

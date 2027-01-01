@@ -194,6 +194,7 @@ const styles = {
   edit: ['修改', '#ffbd56'],
   rename: ['迁址', '#a6a4ff'],
   mode: ['权限', '#79c5ff'],
+  config: ['配置', '#82dfef'],
 } as const
 type Side = 'A' | 'B' | 'changes'
 
@@ -202,6 +203,7 @@ function paint(side: Side, visible: Delta[]): Overlay {
     notes = new Map<string, string>()
   if (side === 'changes')
     for (const item of visible) {
+      if (item.kind === 'config') continue
       const [name, tint] = styles[item.kind]
       colors.set(item.path, tint)
       const diff = item.after !== undefined && item.before !== undefined ? item.after - item.before : 0
@@ -420,7 +422,7 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
                 <p>有版本处于文件模式，可直接查看差异。</p>
               ) : (
                 <p className="edge-count">
-                  调用 +{pair.calls.added} −{pair.calls.removed}　依赖 +{pair.imports.added} −
+                  调用文件对 +{pair.calls.added} −{pair.calls.removed}　依赖 +{pair.imports.added} −
                   {pair.imports.removed}
                 </p>
               )}

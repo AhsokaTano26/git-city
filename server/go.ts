@@ -1,3 +1,4 @@
+import type { Trace } from './routines.ts'
 import { parser } from '@lezer/go'
 import type { SyntaxNode } from '@lezer/common'
 import { base, folder } from '../shared/model.ts'
@@ -18,6 +19,7 @@ interface GoFunction {
   results: string[]
 }
 interface Selection {
+  offset: number
   ref: Ref
   name: string
   line: number
@@ -233,6 +235,12 @@ export function parseGo(text: string, out: Parsed) {
             type === 'MethodDecl' ? named(n.getChild('Parameters')?.getChild('Parameter')?.lastChild) : ''
           const receiverId = source(n.getChild('Parameters')?.getChild('Parameter')?.getChild('DefName'))
           if (receiver && receiverId) recoveredReceiver = { type: receiver, id: receiverId }
+          if (type !== 'TypeSpec')
+            (out.spans ??= new Map()).set(out.outline.length, {
+              start: n.from,
+              stop: n.to,
+              last: lineAt(n.to),
+            })
           out.outline.push({
             name,
             kind: type === 'TypeSpec' ? 'type' : 'function',
@@ -288,6 +296,7 @@ export function parseGo(text: string, out: Parsed) {
             receiver: source(id.firstChild),
             name: source(id.lastChild),
             line: lineAt(id.lastChild.from),
+            offset: id.lastChild.from,
           })
       }
       if (type !== 'CallExpr') return
@@ -295,7 +304,12 @@ export function parseGo(text: string, out: Parsed) {
       if (args && args.prevSibling?.type.isError) {
         const name = source(args.prevSibling)
         if (/^[\p{L}_][\p{L}_0-9]*$/u.test(name) && !bound(name, n.from)) {
-          out.calls.push({ name, receiver: '', line: lineAt(args.prevSibling.from) })
+          out.calls.push({
+            name,
+            receiver: '',
+            line: lineAt(args.prevSibling.from),
+            offset: args.prevSibling.from,
+          })
           return
         }
       }
@@ -318,10 +332,10 @@ export function parseGo(text: string, out: Parsed) {
         const recoveredId =
           obj.name === 'VariableName' && source(obj) !== receiver ? bound(receiver, n.from) : undefined
         const hint = recoveredId ?? expr(obj)
-        data.methods.push({ ref: hint, name, line })
+        data.methods.push({ ref: hint, name, line, offset: nameNode.from })
         if (obj.name !== 'VariableName' || bound(receiver, n.from)) return
       } else if (bound(name, n.from)) return
-      out.calls.push({ receiver, name, line })
+      out.calls.push({ receiver, name, line, offset: nameNode.from })
     },
     leave(ref) {
       if (lexicalScopes.has(ref.name)) scopes.pop()
@@ -364,6 +378,7 @@ export function connectGo(
   links: Connection[],
   occurrences: Map<string, DocumentContent['occurrences']>,
   business: BusinessLink[],
+  trace?: Trace,
 ) {
   const prod = new Map<string, Package>(),
     tests = new Map<string, Package>()
@@ -497,8 +512,9 @@ export function connectGo(
     const called = new Map<string, Connection>()
     const entries: DocumentContent['occurrences'] = []
     occurrences.set(path, entries)
-    function record(site: SymbolSite, line: number, guess: boolean) {
+    function record(site: SymbolSite, line: number, guess: boolean, offset?: number) {
       const { path: target, def } = site
+      trace?.(path, target, def.name, def.line, line, offset, def.receiver)
       if (path === target) return
       if (!called.has(target))
         called.set(target, {
@@ -518,17 +534,17 @@ export function connectGo(
     }
     const accessible = (p: Package, name: string) =>
       p === owner || (folder(p.paths[0]) === folder(path) && p.name === owner.name) || exported(name)
-    for (const { receiver, name, line } of info.calls) {
+    for (const { receiver, name, line, offset } of info.calls) {
       const imported = aliases.get(receiver)
       if (receiver && !imported) continue
       const matches = (imported ? [imported] : local).filter((p) => accessible(p, name) && p.defs.get(name))
-      if (matches.length === 1) record(matches[0].defs.get(name)!, line, guessed.has(matches[0]))
+      if (matches.length === 1) record(matches[0].defs.get(name)!, line, guessed.has(matches[0]), offset)
     }
-    for (const { ref, name, line } of go.methods) {
+    for (const { ref, name, line, offset } of go.methods) {
       const t = value(path, ref)
       if (!t || !accessible(t.pkg, name)) continue
       const site = t.pkg.defs.get(t.name + '.' + name)
-      if (site) record(site, line, guessed.has(t.pkg))
+      if (site) record(site, line, guessed.has(t.pkg), offset)
     }
     // Passing a selector as an argument does not invoke it. Mark only
     // service start conventions, and keep direct calls as ordinary roads.
