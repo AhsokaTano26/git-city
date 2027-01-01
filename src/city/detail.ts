@@ -4,8 +4,10 @@ import { Batch, disposeTree, lit } from './geometry.ts'
 import { blockId, hash, PITCH } from './layout.ts'
 import type { Block, Plan, Site } from './layout.ts'
 import { building, GROUND } from './buildings.ts'
+import { planting } from './landing.ts'
 import { tree } from './props.ts'
 import { streets } from './scenery.ts'
+import { streetsOf } from './streets.ts'
 
 const wood = '#695042',
   iron = '#39414a'
@@ -16,7 +18,7 @@ function utilities(g: Batch, b: Block) {
     z = b.z + 5.049
   const seed = hash(blockId(b.i, b.j))
   for (const sign of [-1, 1]) {
-    const px = x + sign * 4.404
+    const px = x + sign * 4.938
     g.post(px, GROUND, z, 0.056, 0.036, 3.412, wood, 6)
     g.post(px, GROUND, z, 0.081, 0.077, 0.36, iron, 6)
     for (let k = 0; k < 3; k++) g.post(px, 0.42 + k * 0.102, z, 0.062, 0.062, 0.049, '#d39338', 5)
@@ -30,7 +32,7 @@ function utilities(g: Batch, b: Block) {
   }
   for (const line of [-1, 0, 1]) {
     const p = (k: number): [number, number, number] => [
-      x + 4.404 * k,
+      x + 4.938 * k,
       (line ? 3.46 : 3.14) - (0.32 + line * 0.028) * (1 - k * k),
       z + line * 0.209,
     ]
@@ -38,11 +40,11 @@ function utilities(g: Batch, b: Block) {
   }
   if (seed % 3 === 2) return
   const side = seed % 2 ? 1 : -1
-  g.beam([x + side * 4.404, 3.1, z], [x + side * 4.404, 2.956, z + 1.19], 0.029, iron)
-  g.box(x + side * 4.404, 2.685, z + 1.19, 0.157, 0.539, 0.204, iron, false)
+  g.beam([x + side * 4.938, 3.1, z], [x + side * 4.938, 2.956, z + 1.19], 0.029, iron)
+  g.box(x + side * 4.938, 2.685, z + 1.19, 0.157, 0.539, 0.204, iron, false)
   for (let k = 0; k < 3; k++) {
     const c = k === (seed % 4 === 1 ? 0 : 2) ? lit(k === 0 ? '#70e4a9' : '#ff3911', 1.42) : '#272a2c'
-    g.box(x + side * 4.404, 2.531 + 0.154 * k, z + 1.19, 0.182, 0.115, 0.119, c)
+    g.box(x + side * 4.938, 2.531 + 0.154 * k, z + 1.19, 0.182, 0.115, 0.119, c)
   }
 }
 
@@ -86,10 +88,8 @@ export class StreetDetail {
         if (!b || b.canal || b.park || b.plaza) continue
         utilities(props, b)
         if (lod !== 2) continue
-        streets(b, props, props, 0, true)
-        for (const sx of [-1, 1])
-          for (const sz of [-1, 1])
-            tree(props, b.x + sx * 4.6, b.z + sz * 4.58, 1.05, x * 11 + z * 3 + sx * 7 + sz)
+        streets(b, props, props, 0, streetsOf(plan), true)
+        for (const t of planting(b)) tree(props, t.x, t.z, t.size, t.seed)
       }
     if (props.length) this.group.add(props.mesh(material, false))
     const hide = (m: T.Mesh) => {

@@ -90,6 +90,18 @@ export class Engine {
   private room?: { target: HTMLCanvasElement; path: string; floor: number; side: number }
   private blocks = new T.Group()
   private highlights = new T.Group()
+  private endpoints = new T.Group()
+  private projectMap?: () => void
+  private caption?: DOMRect
+  observeMap(callback?: () => void, caption?: DOMRect) {
+    this.projectMap = callback
+    this.caption = caption
+    this.dirty = true
+  }
+  streetPath(from: string, to: string) {
+    return this.routeList.find((r) => r.link.kind === 'call' && r.link.from === from && r.link.to === to)
+      ?.points
+  }
   private tint = new MapPaint()
   private hasGhost = false
   private overlay?: Overlay
@@ -450,7 +462,7 @@ export class Engine {
       this.chunks.set(key, { sites, mesh })
     }
     this.plan = plan
-    this.lamps.place(plan, lod < 2)
+    this.lamps.place(plan, lod < 2, this.towers)
     this.routeList = routes(plan, snapshot.links)
     this.rig.setPlan(plan, keepCamera)
     if (first || (!keepCamera && restart && !this.rig.walking)) this.rig.reset(true)
@@ -516,9 +528,27 @@ export class Engine {
   private redrawRoutes() {
     if (this.traffic) disposeTree(this.traffic.group)
     const guided = this.overlay?.route
-    const xray = (this.layers.all || !!this.tracing || !!guided?.length) && !this.rig.walking && !this.paused
+    const pair = this.overlay?.pair
+    const xray =
+      (!!pair || this.layers.all || !!this.tracing || !!guided?.length) && !this.rig.walking && !this.paused
     for (const obj of this.blocks.children) {
       if (obj instanceof T.Mesh) obj.material = xray ? this.ghost : this.solid
+    }
+    disposeTree(this.endpoints)
+    if (pair && xray) {
+      for (const path of pair) {
+        const tower = this.towers.get(path)
+        if (!tower) continue
+        if (tower.mesh) tower.mesh.material = this.solid
+        else {
+          // On a large map this building is part of a merged, translucent chunk.
+          const { site } = tower
+          const mesh = new T.Mesh(building(site, 1), this.solid)
+          mesh.position.set(site.x, GROUND, site.z)
+          this.endpoints.add(mesh)
+        }
+      }
+      if (this.endpoints.children.length) this.world.add(this.endpoints)
     }
     this.traffic = trafficOverlay(
       guided ? routes(this.plan, guided) : this.routeList,
@@ -631,19 +661,19 @@ export class Engine {
   private makeStops() {
     for (const { node } of this.areaLabels) node.remove()
     this.areaLabels = []
-    for (const { path, label, count } of this.overlay?.areas ?? []) {
+    for (const { path, label, count, badge } of this.overlay?.areas ?? []) {
       const anchor = this.plan.sites.get(path)
       if (!anchor) continue
       const node = document.createElement('button')
       node.type = 'button'
       node.hidden = true
       node.className = 'district-pin area-pin'
-      node.title = label + ' · ' + count + ' 栋'
+      node.title = label + ' · ' + (badge ?? count + ' 栋')
       node.style.setProperty('--district', this.overlay!.colors.get(path) ?? '#80d3c3')
       const text = document.createElement('span'),
         total = document.createElement('i')
       text.textContent = label
-      total.textContent = String(count)
+      total.textContent = badge ?? String(count)
       node.append(text, total)
       node.addEventListener('click', () => this.events.select(path, true))
       this.labelRoot.appendChild(node)
@@ -709,7 +739,7 @@ export class Engine {
         this.justEntered ||
         boards.length >= limit ||
         (overview && !place && boards.length > 0) ||
-        (!!this.selected && !!this.plan.sites.get(this.selected)?.use.landmark && !this.rig.autoFit)
+        (!!this.selected && !this.rig.autoFit && !this.caption)
       if (!hide) {
         v.set(anchor.x, place || area ? silhouette(anchor) + 0.57 : anchor.height + 0.9, anchor.z).project(
           camera,
@@ -725,10 +755,15 @@ export class Engine {
           v.z > 1 ||
           x < radius + 13 ||
           x > w - radius - 13 ||
-          y < (short ? 74 : w < 720 ? 85 : 103) ||
+          y < (short ? 74 : !this.caption && w <= 820 && h > 530 ? 120 : w < 720 ? 85 : 103) ||
           y > h - (short ? 86 : w < 720 ? 184 : 153) ||
+          (!!this.caption &&
+            x - radius < this.caption.right + 5 &&
+            y - 35 < this.caption.bottom + 8 &&
+            y > this.caption.top - 8) ||
           boards.some((b) => Math.abs(x - b.x) < b.radius + radius + 12 && Math.abs(y - b.y) < 66) ||
           (area &&
+            !this.caption &&
             (this.rig.bottomPanel
               ? y > h * 0.57 - 184
               : x + radius > w - Math.min(410, Math.max(335, w * 0.3)))) ||
@@ -750,9 +785,7 @@ export class Engine {
       this.dirty = true
       return
     }
-    const small = this.rig.bottomPanel
-    const range = Math.max(54, (t.height + 3.5) * (small ? 10.5 : 5.45))
-    this.rig.focus(t, t.height * 0.52, range, !tour)
+    this.rig.faceFile(t, tour)
     this.dirty = true
   }
   focusDistrict(name: string) {
@@ -786,6 +819,7 @@ export class Engine {
     this.justEntered = true
     this.tooltip.hidden = true
     this.tint.group.visible = false
+    this.endpoints.visible = false
     this.paused = true
     this.highlights.visible = false
     if (this.traffic) this.traffic.group.visible = false
@@ -798,6 +832,7 @@ export class Engine {
   }
   exit() {
     this.tint.group.visible = true
+    this.endpoints.visible = true
     const wasInside = this.paused
     this.room = undefined
     this.paused = false
@@ -864,6 +899,7 @@ export class Engine {
       this.lastTransform.copy(camera.matrixWorld)
       this.lastLens.copy(camera.projectionMatrix)
       this.positionLabels()
+      this.projectMap?.()
       this.compass.style.transform = `rotate(${-this.rig.yaw + START_AZ}rad)`
     }
     if (this.moves.length) {
@@ -875,6 +911,7 @@ export class Engine {
         if (p === 1 && t.remove) disposeTree(t.mesh)
         return p < 1
       })
+      this.lamps.sync()
       this.shadowUpdated = false
     }
     if (!this.shadowUpdated) {
@@ -943,7 +980,11 @@ export class Engine {
     const active =
       this.paused ||
       this.rig.walking ||
-      (!this.layers.all && !this.tracing && !this.overlay?.route?.length && !this.hasGhost)
+      (!this.layers.all &&
+        !this.tracing &&
+        !this.overlay?.route?.length &&
+        !this.overlay?.pair &&
+        !this.hasGhost)
     this.detail.update(
       this.world,
       camera.position,
@@ -964,7 +1005,7 @@ export class Engine {
     const fog = this.world.fog as T.Fog
     fog.near = distance + span * (distance ? 0.22 : 0.17)
     fog.far = distance + span * 1.72
-    this.lamps.points.visible = !this.day.value && !this.layers.all && !this.tracing && !this.moves.length
+    this.lamps.points.visible = !this.day.value && !this.layers.all && !this.tracing
     this.lamps.material.uniforms.pixelHeight.value =
       this.paused && this.room ? this.room.target.height : this.stage.height
     const reflective = this.lod < 2 && !this.layers.all && !this.tracing

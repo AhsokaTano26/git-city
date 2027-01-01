@@ -39,9 +39,20 @@ Git City reads committed history locally. It never checks out a branch, runs cod
 
 The interface is in Chinese. The labels below match the buttons in the app.
 
+### A single merge changes the skyline
+
+Open **建设史** (history) and select **扩建 29 栋** in 2016. Switch between **提交前** and **提交后** to see how commit `4248247` replaced six source files with 35 files in six neighborhoods. Choose **v4.4.0** to return to the default revision.
+
+Open **调用路线** (call routes) and search for `getDatasetMeta` under **选择路线**. Select A or B to compare the call at line 58 of `plugin.colors.ts` with its definition at line 852 of `core.controller.js`. **打开定义文件** opens the full implementation at that line.
+
+<p>
+  <a href="docs/images/story.webp"><img src="docs/images/story.webp" width="49%" alt="A stop in the construction history, before and after commit 184"></a>
+  <a href="docs/images/route.webp"><img src="docs/images/route.webp" width="49%" alt="A highlighted call from the plugin to the controller, with both source lines"></a>
+</p>
+
 ### Line 94 is on the second floor
 
-At the default commit, `7ccd4a2`, click **漫游** to start outside `core.controller.js`. Press `E` to enter, then select `determineLastEvent` in the outline (**大纲**). [Line 94](https://github.com/chartjs/Chart.js/blob/7ccd4a2d1463b0c5082de2538857554d9428d8d3/src/core/core.controller.js#L94) lights up, and the window looks out onto the street from the second floor. Scroll to the end of the file to reach floor 19.
+At the default commit, `7ccd4a2`, open **地图** (map) and click **漫游** to start outside `core.controller.js`. Click the street map to get walking directions to any file or landmark. Press `E` to enter, then select `determineLastEvent` in the outline (**大纲**). [Line 94](https://github.com/chartjs/Chart.js/blob/7ccd4a2d1463b0c5082de2538857554d9428d8d3/src/core/core.controller.js#L94) lights up, and the window looks out onto the street from the second floor. Scroll to the end of the file to reach floor 19.
 
 <p>
   <a href="docs/images/entrance.webp"><img src="docs/images/entrance.webp" width="49%" alt="Street view of the entrance to core.controller.js, with a prompt to press E"></a>

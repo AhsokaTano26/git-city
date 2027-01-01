@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { Atlas, HALF, groundHeight, dist2, onLand, random } from '../src/city/layout.ts'
 import { overview, routes } from '../src/city/transport.ts'
 import { firstLine, floorAt, outlook } from '../src/city/floors.ts'
-import { building, elevation } from '../src/city/buildings.ts'
+import { building, elevation, GROUND } from '../src/city/buildings.ts'
+import { lamps } from '../src/city/lamps.ts'
 import { MeshBasicMaterial, Mesh, Scene, Vector3 } from 'three'
 import { StreetDetail } from '../src/city/detail.ts'
 import { DEMOLITION_MS, recedingLand } from '../src/city/scenery.ts'
@@ -174,6 +175,75 @@ test('renderable geometry and working bounds for all three levels of detail', ()
       assert.ok(Number.isFinite(box.min.y))
       geometry.dispose()
     }
+})
+
+test('switching street detail preserves the same lit windows, colours and intensities', () => {
+  const data = files(12)
+  const plan = new Atlas(data).build(data)
+  let total = 0
+  for (const site of plan.sites.values()) {
+    const panes = (level: number) => {
+      const geo = building(site, level)
+      const p = geo.getAttribute('position'),
+        e = geo.getAttribute('incandescence'),
+        c = geo.getAttribute('color')
+      const lights = []
+      const triangles = geo.getIndex()!
+      for (let k = 0; k < triangles.count; k += 3) {
+        // Capture the triangle with the pane's bright lower edge and dimmer header.
+        const i = triangles.getX(k),
+          j = triangles.getX(k + 1),
+          top = triangles.getX(k + 2)
+        if (p.getY(i) < 1.2 || p.getY(i) !== p.getY(j) || !(e.getX(i) > e.getX(top) && e.getX(top) > 0))
+          continue
+        lights.push([
+          p.getX(i),
+          p.getY(i),
+          p.getZ(i),
+          e.getX(i),
+          e.getX(top),
+          c.getX(i),
+          c.getY(i),
+          c.getZ(i),
+        ])
+      }
+      geo.dispose()
+      return lights
+    }
+    const far = panes(1)
+    total += far.length
+    assert.deepEqual(panes(0), far, site.file.path)
+  }
+  assert.ok(total > 100)
+})
+
+test('construction only moves the glows attached to that building', () => {
+  const data = files(3)
+  const plan = new Atlas(data).build(data)
+  const lights = lamps({ value: 0 })
+  const mesh = new Mesh(undefined, new MeshBasicMaterial())
+  const towers = new Map([[data[1].path, { mesh }]])
+  const heights = () => {
+    const p = lights.points.geometry.getAttribute('position')
+    return Array.from({ length: p.count }, (_, i) => p.getY(i))
+  }
+  lights.place(plan, true, towers)
+  const full = heights()
+  mesh.scale.y = 0.5
+  lights.place(plan, true, towers)
+  const during = heights()
+  assert.equal(during.length, full.length)
+  const changed = during.filter((y, i) => y !== full[i])
+  assert.equal(changed.length, 2, 'only the two shopfront lamps follow the tween')
+  for (const [i, y] of during.entries())
+    if (y !== full[i]) assert.ok(Math.abs(y - (full[i] + GROUND) / 2) < 1e-6)
+  mesh.scale.y = 1
+  lights.sync()
+  assert.deepEqual(heights(), full)
+  mesh.geometry.dispose()
+  mesh.material.dispose()
+  lights.points.geometry.dispose()
+  lights.material.dispose()
 })
 
 test('sparse revisions keep the quay connected, every over-water route needs a real bridge', () => {

@@ -28,6 +28,7 @@ export type Block = Point & {
   i: number
   j: number
   park: boolean
+  fair?: boolean
   landmark?: Landmark
   plaza?: boolean
   vacant?: number
@@ -270,6 +271,7 @@ export class Atlas {
     }
     if (files.length >= 25) {
       const park = makeBlock(publicGarden.i, physicalRow(publicGarden.j), true)
+      park.fair = true
       blocks.set(blockId(park.i, park.j), park)
     }
     // Only show traces within occupied blocks. An abandoned coast can recede.
@@ -295,7 +297,9 @@ export class Atlas {
           (b.canal
             ? b.crossing || 'river'
             : b.park
-              ? 'p'
+              ? b.fair
+                ? 'fair'
+                : 'p'
               : (b.landmark ??
                 lots(b)
                   .map((l) => Number(addresses.has(address(l))))

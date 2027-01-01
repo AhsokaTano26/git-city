@@ -46,6 +46,12 @@ const servicePattern = /^(?:(?:src|internal)\/)?(?:apps?|services?|modules|packa
 const sector =
   /^(?:(?:src|internal)\/)?(?:gateway|api|auth|storage|database|workers?|notifications?|payments?|checkout)(?=\/)/i
 
+export const transitPattern = /^(gateway|api|ingress|proxy|router|edge)$/
+export const serviceName = (area: string) =>
+  base(area)
+    .toLowerCase()
+    .replace(/[-_](?:service|api|server)$/, '')
+
 export function neighborhood(path: string, relative = path, confirmed?: boolean) {
   const local = relative.match(servicePattern)?.[0] ?? relative.match(sector)?.[0]
   const root = local

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { OpenOptions, Revision, Snapshot } from '../shared/model.ts'
 import { boundedSet } from '../shared/cache.ts'
 import { resume } from './session.ts'
+import { nextFrame, storyAt, type Presentation } from './city/chapter.ts'
 
 export interface View {
   initialPath?: string
@@ -23,7 +24,11 @@ export async function post<T>(endpoint: string, body: object, signal?: AbortSign
 }
 
 export function useRepository() {
-  const [saved] = useState(resume)
+  const [entry] = useState(() =>
+    location.hash === '#story' ? 'story' : location.hash === '#routes' ? 'route' : undefined,
+  )
+  const [saved] = useState(() => (entry ? undefined : resume()))
+  const [presentation, setPresentation] = useState<Presentation>()
   const restore = useRef(saved)
   const [view, setView] = useState<View | null>(null)
   const [goal, setGoal] = useState(0)
@@ -40,32 +45,50 @@ export function useRepository() {
   const revision = view?.revision
   const displayed = view?.frame.index
 
-  const open = useCallback(async (options: OpenOptions = {}) => {
-    const id = ++openId.current
-    pull.current?.abort()
-    setLoadingFrame(false)
-    setOpening(true)
-    setPlaying(false)
-    setError('')
-    try {
-      const response = await post<View>('open', options)
-      if (openId.current !== id) return false
-      frames.current = new Map([[response.frame.index, response.frame]])
-      newest.current = response.frame.index
-      if (options.commit && response.revision.commits[response.frame.index].id !== options.commit) {
-        restore.current = undefined
-        setError('原提交已不在时间轴上，已打开此分支的最新版本。')
+  const open = useCallback(
+    async (options: OpenOptions = {}) => {
+      const id = ++openId.current
+      pull.current?.abort()
+      setLoadingFrame(false)
+      setOpening(true)
+      setPlaying(false)
+      setError('')
+      try {
+        const response = await post<View>('open', options)
+        if (openId.current !== id) return false
+        frames.current = new Map([[response.frame.index, response.frame]])
+        newest.current = response.frame.index
+        if (options.commit && response.revision.commits[response.frame.index].id !== options.commit) {
+          restore.current = undefined
+          setError('原提交已不在时间轴上，已打开此分支的最新版本。')
+        }
+        const { revision, frame } = response
+        let stage = restore.current?.presentation
+        if (entry && id === 1) {
+          stage = entry === 'story' ? storyAt(revision, frame.index, true) : { mode: 'route' }
+          history.replaceState(null, '', location.pathname + location.search)
+        } else if (stage?.mode === 'story') {
+          const savedIndex = stage.index
+          if (
+            !revision.chapters.some((c) => c.index === savedIndex) ||
+            savedIndex - Number(!!stage.before) !== frame.index
+          )
+            stage = undefined
+        }
+        if (stage?.mode === 'route' && !frame.links.some((link) => link.kind === 'call')) stage = undefined
+        setPresentation(stage)
+        setView(response)
+        setGoal(stage?.mode === 'story' ? stage.index - Number(!!stage.before) : frame.index)
+        return true
+      } catch (e) {
+        if (openId.current === id) setError((e as Error).message)
+        return false
+      } finally {
+        if (openId.current === id) setOpening(false)
       }
-      setView(response)
-      setGoal(response.frame.index)
-      return true
-    } catch (e) {
-      if (openId.current === id) setError((e as Error).message)
-      return false
-    } finally {
-      if (openId.current === id) setOpening(false)
-    }
-  }, [])
+    },
+    [entry],
+  )
   useEffect(() => {
     if (!saved) {
       void open()
@@ -128,6 +151,7 @@ export function useRepository() {
         if (!ctrl.signal.aborted && newest.current === goal) {
           setError(e.message)
           setPlaying(false)
+          setPresentation(undefined)
           setGoal(displayed ?? 0)
         }
       })
@@ -144,18 +168,41 @@ export function useRepository() {
       if (!revision) return
       setError('')
       setPlaying(false)
+      setPresentation(undefined)
       setGoal(Math.max(0, Math.min(index, revision.commits.length - 1)))
     },
     [revision],
   )
+  const present = useCallback(
+    (next?: Presentation) => {
+      if (!revision) return
+      setError('')
+      setPlaying(false)
+      setPresentation(next)
+      if (next?.mode === 'story') setGoal(next.index - Number(!!next.before))
+      else if (displayed !== undefined) setGoal(displayed)
+    },
+    [revision, displayed],
+  )
   const toggle = useCallback(() => {
     if (!revision || revision.commits.length <= 1) return
-    if (!playing && goal === revision.commits.length - 1) setGoal(0)
+    if (presentation?.mode === 'route') return
+    if (!playing && presentation?.mode === 'story') {
+      if (revision.chapters.length < 2) return
+      const index = presentation.before
+        ? presentation.index
+        : goal === revision.chapters.at(-1)?.index
+          ? revision.chapters[0].index
+          : goal
+      setPresentation({ mode: 'story', index })
+      setGoal(index)
+    } else if (!playing && goal === revision.commits.length - 1) setGoal(0)
     setPlaying((v) => !v)
-  }, [goal, playing, revision])
+  }, [goal, playing, revision, presentation])
 
   const tour = useCallback(() => {
     if (!revision || revision.commits.length <= 1) return
+    setPresentation(undefined)
     setGoal(0)
     setSpeed(0)
     setPlaying(true)
@@ -169,17 +216,33 @@ export function useRepository() {
       setPlaying(false)
       return
     }
+    const story = presentation?.mode === 'story'
     const fast = speed === 0
-    const step = fast ? Math.max(1, Math.ceil(commits.length / 130)) : 1
-    let next = Math.min(goal + step, end)
-    if (skip)
-      while (next < end && !commits[next].added && !commits[next].removed && !commits[next].edited) next++
-    const timer = setTimeout(() => setGoal(next), fast ? 640 : 1050 / speed)
+    const next = story
+      ? revision.chapters.find((c) => c.index > goal)?.index
+      : nextFrame(revision, goal, fast, skip)
+    if (next === undefined) {
+      setPlaying(false)
+      return
+    }
+    const delay = story
+      ? 4100
+      : fast
+        ? revision.chapters.some((c) => c.index === goal)
+          ? 1600
+          : 640
+        : 1050 / speed
+    const timer = setTimeout(() => {
+      if (story) setPresentation({ mode: 'story', index: next })
+      setGoal(next)
+    }, delay)
     return () => clearTimeout(timer)
-  }, [goal, displayed, playing, revision, speed, skip])
+  }, [goal, displayed, playing, revision, speed, skip, presentation])
 
   return {
     restore,
+    presentation,
+    present,
     view,
     goal,
     open,

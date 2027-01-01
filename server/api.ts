@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { gzipSync } from 'node:zlib'
 import { City } from './city.ts'
-import { demoProject } from './demo.ts'
+import { demoProject, demoStart } from './demo.ts'
 import { localProject, UserError } from './git.ts'
 import type { OpenOptions } from '../shared/model.ts'
 import { Review } from './review.ts'
@@ -11,6 +11,7 @@ import type { Endpoint, Period } from '../shared/review.ts'
 
 interface Input extends OpenOptions {
   index?: number
+  line?: number
   left?: Endpoint
   right?: Endpoint
   oldPath?: string
@@ -37,7 +38,7 @@ async function readRequest(req: IncomingMessage): Promise<Input> {
   for (const key of ['path', 'scope', 'branch', 'session', 'anchor', 'commit', 'oldPath', 'query']) {
     if (data[key] !== undefined && typeof data[key] !== 'string') throw new UserError('参数格式不正确。')
   }
-  for (const key of ['index', 'offset'])
+  for (const key of ['index', 'offset', 'line'])
     if (data[key] !== undefined && (!Number.isSafeInteger(data[key]) || data[key] < 0))
       throw new UserError('索引无效。')
   if (data.includeMerged !== undefined && typeof data.includeMerged !== 'boolean')
@@ -80,8 +81,7 @@ export function api(initialPath?: string) {
       const city = await City.open(project, data.branch, data.theme ?? previous?.revision.theme, data.anchor)
       const revision = city.revision
       // Open the built-in tour at the 4.4.0 release, with room to explore in both directions.
-      const tour =
-        revision.demo && !data.branch ? revision.commits.findIndex((c) => c.id.startsWith('7ccd4a2d1')) : -1
+      const tour = revision.demo && !data.branch ? revision.commits.findIndex((c) => c.id === demoStart) : -1
       const requested = data.commit ? revision.commits.findIndex((c) => c.id === data.commit) : -1
       const frame = await city.frame(
         requested >= 0 ? requested : tour >= 0 ? tour : revision.commits.length - 1,
@@ -107,6 +107,7 @@ export function api(initialPath?: string) {
       return review.insights(data.index ?? -1, data.period ?? 0, !!data.includeMerged)
     if (url === '/api/frame') return city.frame(data.index ?? -1)
     if (url === '/api/file-history') return city.fileHistory(data.path ?? '')
+    if (url === '/api/excerpt') return city.excerpt(data.index ?? -1, data.path ?? '', data.line ?? 0)
     if (url === '/api/source') return city.source(data.index ?? -1, data.path ?? '')
     throw new UserError('接口不存在。')
   }

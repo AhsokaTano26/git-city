@@ -14,6 +14,7 @@ import {
 import { base, folder, type Commit } from '../../shared/model.ts'
 import { comparisonMap } from '../../shared/review.ts'
 import type { Comparison, ComparisonRequest, Delta, Endpoint, LogEntry } from '../../shared/review.ts'
+import { previousChange } from '../city/chapter.ts'
 import { date, type View } from '../client.ts'
 import type { Engine } from '../city/engine.ts'
 import { Dialog, IconButton } from './Primitives.tsx'
@@ -227,7 +228,15 @@ interface Props {
   visit: (r: Endpoint, target?: Reading) => void
 }
 export function ReviewMode({ initial, report, view, engine, selection, close, visit }: Props) {
+  const { revision, frame } = view
   const [request, set] = useState(initial.request)
+  const recent = useMemo(() => {
+    const { right } = request
+    if (right.branch !== revision.branch || right.anchor !== revision.anchor) return -1
+    const index = revision.commits.findIndex((c) => c.id === right.id)
+    const last = previousChange(revision.commits, index)
+    return last === index ? -1 : last
+  }, [request, revision])
   const [editing, pick] = useState<Key>()
   const [side, show] = useState<Side>(initial.side ?? 'changes')
   const [q, search] = useState(initial.query ?? '')
@@ -236,7 +245,6 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
   const [active, select] = useState(initial.path ?? '')
   const [diffPath, inspect] = useState(initial.diff)
   const [collapsed, collapse] = useState(false)
-  const { revision, frame } = view
   const { data: pair, error } = usePost<Comparison>('compare', { session: revision.session, ...request })
   const diff = diffPath ? pair?.changes.find((d) => d.path === diffPath) : undefined
   useLayoutEffect(
@@ -417,7 +425,14 @@ export function ReviewMode({ initial, report, view, engine, selection, close, vi
                 </p>
               )}
               {!pair.changes.length ? (
-                <p className="quiet">两版的可见源码文件相同。</p>
+                <div className="quiet">
+                  <p>两版的可见源码文件相同。</p>
+                  {recent > 0 && (
+                    <button className="minor" onClick={() => change(previousPair(view, recent))}>
+                      查看最近一次源码变化
+                    </button>
+                  )}
+                </div>
               ) : (
                 <>
                   <label className="inline-search">

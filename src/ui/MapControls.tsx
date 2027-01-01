@@ -16,6 +16,7 @@ import {
 import type { Engine } from '../city/engine.ts'
 import type { Connection } from '../../shared/model.ts'
 import type { Layers as Settings } from '../city/transport.ts'
+import { StreetMap } from './StreetMap.tsx'
 import { IconButton, WalkIcon } from './Primitives.tsx'
 
 const rows = [
@@ -124,12 +125,18 @@ export function MapControls({
 }
 
 export function Walker({
+  destination,
+  navigate,
+  cancel,
   near,
   address,
   enter,
   leave,
   engine,
 }: {
+  destination?: string
+  navigate: () => void
+  cancel: () => void
   address?: import('../city/roles.ts').Address
   near: string | null
   enter: (p: string) => void
@@ -155,6 +162,7 @@ export function Walker({
         <ChevronLeft size={20} />
         退出漫游
       </button>
+      {engine && <StreetMap engine={engine} destination={destination} choose={navigate} cancel={cancel} />}
       <span className="crosshair" aria-hidden />
       <div className="walk-hint">
         {near && (

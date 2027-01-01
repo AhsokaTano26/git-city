@@ -169,11 +169,13 @@ export function BranchDialog({
 export function SearchDialog({
   frame,
   landmarks,
+  destination,
   close,
   choose,
 }: {
   frame: Snapshot
   landmarks: boolean
+  destination?: boolean
   close: () => void
   choose: (path: string) => void
 }) {
@@ -213,7 +215,7 @@ export function SearchDialog({
   }, [current, query, language])
   return (
     <Dialog
-      title={landmarks ? '城市地标' : '搜索文件'}
+      title={destination ? '选择步行目的地' : landmarks ? '城市地标' : '搜索文件'}
       close={close}
       className={'search-dialog' + (landmarks ? ' guide-dialog' : '')}
     >
@@ -221,7 +223,13 @@ export function SearchDialog({
         <Search size={18} />
         <input
           aria-label={landmarks ? '地标名或路径' : '文件名或目录路径'}
-          placeholder={landmarks ? '输入地标名或路径' : '输入文件名或目录路径'}
+          placeholder={
+            destination
+              ? '输入地标、文件名或目录路径'
+              : landmarks
+                ? '输入地标名或路径'
+                : '输入文件名或目录路径'
+          }
           value={query}
           onChange={(e) => {
             setQuery(e.target.value)
@@ -473,7 +481,8 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
           <dt>漫游</dt>
           <dd>
             拖动转向。W A S D 移动，Shift 加速，空格升高，Q
-            降低。触屏可用摇杆。横牌是目录，门牌是文件名。走向正门或按 E 进楼，Esc 退出。
+            降低。触屏可用摇杆。点小地图选择步行目的地。横牌是目录，门牌是文件名。走向正门或按 E 进楼，Esc
+            退出。
           </dd>
           <dt>⌘ K / Ctrl K</dt>
           <dd>搜索当前版本中的文件，回车定位。</dd>
@@ -482,6 +491,14 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
             滚动代码，窗外的视角会随楼层变化。用窗下的箭头换层，点窗角旋转。用大纲定位函数，沿调用或依赖打开其他文件。「历史」可以回到这个文件改动时的提交。
           </dd>
         </dl>
+        <h3>建设史和调用路线</h3>
+        <p>
+          「建设史」会从分支历史里挑出最多八个节点。点年份或按左右键切换，点「提交前」和「提交后」对照变化。打开「地图」可回到逐次提交的时间轴。
+        </p>
+        <p>
+          「调用路线」中 A 是调用方，B
+          是定义方。点楼顶标记或底栏对照两端的代码。点「选择路线」搜索目录、文件和方法，按上下键选择，回车确认。手机上可以上拉建筑详情查看关联。
+        </p>
         <h3>时间与图层</h3>
         <p>
           点击「从头巡览」可以快速看完整段历史。拖动进度条切换提交，柱高表示该区间的源码文件变动次数。← →
@@ -492,7 +509,6 @@ export function Help({ close, view }: { close: () => void; view: NonNullable<Rep
           每个有源码的目录对应一个街区，楼高随文件行数增长。点「图层」可切到白天，也能隐藏行人和车船。桥上的电车是街景的一部分。黄色虚线表示跨文件调用，彩色地铁表示模块依赖。选择建筑查看进出连接，悬停关联文件追踪单条路径。「透视全部线路」淡化楼体并透视地下线路。静态分析可能遗漏动态调用、路径别名和外部依赖。
         </p>
         <p>
-          Go
           搜索文件时可按编程语言筛选。阅读器底栏显示解析方式。「语法树」按语法结构识别符号，「规则」匹配常见写法，「文本」保留阅读和版本比较。调用道路尽量连到实现，地铁表示文件或包依赖。标有「推测」的路线请结合源码确认。
         </p>
         <h3>版本对比</h3>

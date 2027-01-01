@@ -10,8 +10,10 @@ export interface Overlay {
   notes?: Map<string, string>
   route?: Connection[]
   origin?: string
+  /** A focused call uses a constant-pixel road and solid endpoint buildings. */
+  pair?: [string, string]
   labels?: boolean
-  areas?: { path: string; label: string; count: number }[]
+  areas?: { path: string; label: string; count: number; badge?: string }[]
 }
 
 // Two draw calls regardless of the number of parcels. Leave windows visible

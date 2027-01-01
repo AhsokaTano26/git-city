@@ -39,6 +39,53 @@ function lantern(g: Batch, x: number, z: number) {
   g.post(x, GROUND + 1.975, z, 0.185, 0.01, 0.17, rail)
 }
 
+/** Keep the whole approach to the entrance open. The brass compass rose
+ * is flush with the paving so people and highlighted routes can cross it. */
+function forecourt(g: Batch, x: number, z: number, y: number, lod: number) {
+  const centre = z + 3.45
+  g.post(x, y + 0.009, centre, 1.27, 1.27, 0.012, brass, 24)
+  g.post(x, y + 0.021, centre, 1.186, 1.186, 0.008, '#455659', 24)
+  g.post(x, y + 0.029, centre, 1.096, 1.096, 0.008, stone, 24)
+  for (let i = 0; i < 8; i++) {
+    const angle = (i * Math.PI) / 4
+    const point = (a: number, r: number): [number, number, number] => [
+      x + Math.sin(a) * r,
+      y + 0.041,
+      centre - Math.cos(a) * r,
+    ]
+    const tip = point(angle, i % 2 ? 0.71 : 1.077)
+    g.face(point(angle, 0), tip, point(angle - 0.393, 0.277), null, i === 0 ? '#b14930' : rail)
+    g.face(point(angle, 0), point(angle + 0.393, 0.277), tip, null, brass)
+  }
+  if (lod === 2) return
+  for (const d of [-1, 1]) {
+    g.post(x + 4.49 * d, y, z + 4.641, 0.241, 0.187, 0.288, stone)
+    g.post(x + 4.49 * d, y, z + 4.641, 0.053, 0.028, 2.918, rail)
+    g.rock(x + 4.49 * d, y + 2.953, z + 4.641, 0.076, 0.076, 0.076, glow)
+    for (let i = 0; i < 4; i++) {
+      const px = x + 4.49 * d - d * (i + 0.5) * 0.193
+      const pz = z + 4.64 + 0.064 * Math.cos(i * 1.8)
+      g.box(px, y + 2.491 - 0.06 * i, pz, 0.196, 0.53, 0.065, i === 2 ? '#ffe1a3' : '#a44730')
+    }
+  }
+}
+function shelter(g: Batch, x: number, z: number, y: number) {
+  for (const side of [-1, 1]) {
+    const col = x + side * 3.19
+    for (const end of [-1, 1]) {
+      const p = col + end * 1.036
+      g.post(p, y, z + 2.353, 0.077, 0.06, 1.76, rail)
+      g.beam([p, y + 1.12, z + 2.353], [p, y + 1.72, z + 3.511], 0.046, rail)
+    }
+    g.box(col, y + 1.707, z + 2.987, 2.628, 0.136, 1.632, '#327272')
+    for (let i = -4; i <= 4; i++) g.box(col + i * 0.297, y + 1.787, z + 2.987, 0.038, 0.061, 1.65, brass)
+    g.box(col, y + 1.605, z + 3.523, 2.58, 0.046, 0.056, glow)
+    g.box(col, y + 1.023, z + 2.417, 1.87, 0.742, 0.091, rail)
+    for (let j = -2; j <= 2; j++)
+      g.box(col, y + 1.03 + j * 0.116, z + 2.473, 1.28 + j * 0.114, 0.048, 0.023, glow)
+  }
+}
+
 export function plaza(g: Batch, block: Block, seed: number, lod: number) {
   const { x, z, landmark: kind } = block
   const hall = kind === 'hall'
@@ -59,7 +106,21 @@ export function plaza(g: Batch, block: Block, seed: number, lod: number) {
       const px = x + j * 3.182
       g.box(px, y + 0.062, z + 3.398, 2.712, 0.107, 2.418, stone)
       g.plane(px, y + 0.121, z + 3.398, 2.478, 2.221, turf)
-      if (hall || kind === 'registry' || kind === 'forum') fountain(g, px, z + 3.398)
+      if (hall) {
+        g.plane(px, y + 0.129, z + 3.398, 1.79, 2.147, '#8d734b')
+        if (lod < 2)
+          for (let m = -1; m <= 1; m++)
+            for (let n = -2; n <= 2; n++)
+              g.rock(
+                px + 0.47 * m,
+                y + 0.201,
+                z + 3.398 + n * 0.425,
+                0.315,
+                0.184,
+                0.227,
+                (n + m) % 2 ? '#a34f35' : '#eeb960',
+              )
+      } else if (kind === 'registry' || kind === 'forum') fountain(g, px, z + 3.398)
       else {
         for (const k of [-1, 1]) tree(g, px + k * 0.622, z + 3.37, 1.124, seed + j + k * 2, lod === 2)
       }
@@ -90,7 +151,9 @@ export function plaza(g: Batch, block: Block, seed: number, lod: number) {
       }
     }
   }
+  if (hall) forecourt(g, x, z, y, lod)
   if (station) {
+    if (lod < 2) shelter(g, x, z, y)
     for (const k of [-1, 1]) g.box(x, y + 0.013, z + 4.11 + k * 0.311, 10.18, 0.044, 0.06, rail)
     for (let i = -14; i <= 14; i++) g.plane(x + i * 0.346, y + 0.011, z + 4.11, 0.098, 0.942, '#805842')
   }

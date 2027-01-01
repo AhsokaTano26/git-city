@@ -1,0 +1,134 @@
+.walker .street-map {
+  position: absolute;
+  width: 186px;
+  overflow: hidden;
+  top: calc(var(--gutter) + env(safe-area-inset-top));
+  right: var(--gutter);
+  background: var(--deep);
+  border: 1px solid #70848a;
+  box-shadow: 0 4px 17px #101b214d;
+}
+.street-plan {
+  display: block;
+  position: relative;
+  width: 100%;
+  padding: 0;
+  color: #fff6dc;
+}
+.street-plan:focus-visible,
+.street-goal button:focus-visible {
+  outline-offset: -3px;
+}
+.street-plan canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.street-plan .north {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  color: white;
+  background: #10212ad9;
+  font: bold 11px/20px var(--mono);
+  width: 20px;
+  border-radius: 50%;
+}
+.street-name {
+  background: #0b1b23df;
+  border-radius: 2px;
+  position: absolute;
+  left: 6px;
+  bottom: 43px;
+  font: 600 12px/1.68 var(--mono);
+  padding-inline: 6px;
+  max-width: calc(100% - 12px);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.street-hint {
+  display: flex;
+  justify-content: center;
+  gap: 7px;
+  align-items: center;
+  width: 100%;
+  height: 37px;
+  font-size: 13px;
+  font-weight: 620;
+}
+.street-plan:hover .street-hint {
+  background: #31414b;
+}
+.street-hint svg:first-child,
+.guiding .street-hint svg:nth-child(2) {
+  display: none;
+}
+.guiding .street-hint svg:first-child {
+  display: inline;
+  rotate: -45deg;
+}
+.guiding .street-hint {
+  color: var(--accent);
+}
+.street-goal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  border-top: 1px solid var(--edge);
+  padding-inline: 8px 2px;
+}
+.street-goal button:first-child {
+  font: 600 12px/33px var(--mono);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.street-goal button.icon {
+  width: 34px;
+  height: 34px;
+  flex: none;
+}
+@media (max-width: 740px), (max-height: 550px) {
+  .walker .street-map {
+    width: 138px;
+  }
+  .street-hint {
+    font-size: 12px;
+    gap: 4px;
+    height: 36px;
+  }
+  .street-name {
+    font-size: 11px;
+    bottom: 41px;
+  }
+  .street-goal {
+    padding-left: 5px;
+  }
+  .street-goal button:first-child {
+    font-size: 11px;
+  }
+  .walker .walk-hint .primary {
+    max-width: calc(100vw - 30px);
+  }
+}
+@media (orientation: landscape) and (max-height: 530px) {
+  .walker .street-map {
+    width: 127px;
+  }
+  .walker .walk-hint {
+    max-width: 55vw;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+  .walker .walk-hint .primary {
+    max-width: 52vw;
+  }
+  .walker .walk-hint .surface {
+    display: none;
+  }
+  .walker .street-hint {
+    font-size: 11px;
+    gap: 3px;
+  }
+}

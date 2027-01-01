@@ -12,7 +12,25 @@ export interface Commit {
 
 export type Theme = 'auto' | 'general' | 'harbor'
 
+/** A construction milestone. Counts refer to the same filtered tree as the map. */
+export interface Chapter {
+  index: number
+  kind: 'opening' | 'growth' | 'demolition' | 'refactor' | 'language' | 'majority' | 'release' | 'latest'
+  before: number
+  after: number
+  districts: number
+  previousDistricts: number
+  language?: string
+  count?: number
+  previousCount?: number
+  version?: string
+  focus?: string
+  previousFocus?: string
+  highlight?: boolean
+}
+
 export interface Revision {
+  chapters: Chapter[]
   theme?: Theme
   name: string
   branch: string
@@ -95,6 +113,11 @@ export interface OutlineItem {
   receiver?: string
   line: number
   kind: 'function' | 'class' | 'type'
+}
+
+export interface Excerpt {
+  start: number
+  rows: string[]
 }
 
 export interface DocumentContent {

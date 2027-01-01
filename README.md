@@ -37,9 +37,20 @@ Git 城市在本机读取已提交的历史，不运行目标仓库里的程序�
 
 2013 年，[Chart.js 的第一次提交](https://github.com/chartjs/Chart.js/commit/a9dcf88378a1e626fc4cf58c8708053ffbe89cf7)只建了一栋楼。十年后，[4.4.0](https://github.com/chartjs/Chart.js/commit/7ccd4a2d1463b0c5082de2538857554d9428d8d3) 发布时，城里有 **10 个街区、89 栋楼、23,915 行代码**。
 
+### 一次合并，六栋楼变成三十五栋
+
+打开「建设史」，点 2016 年的「扩建 29 栋」。在提交 `4248247` 前后切换，能看到旧的六个文件消失，新的 35 栋楼分布在六个街区。点「v4.4.0」回到示例的默认版本。
+
+切到「调用路线」，在「选择路线」中搜索 `getDatasetMeta`。点底栏的 A 和 B，就能对照 `plugin.colors.ts` 第 58 行的调用与 `core.controller.js` 第 852 行的定义。点「打开定义文件」进入整份源码。
+
+<p>
+  <a href="docs/images/story.webp"><img src="docs/images/story.webp" width="49%" alt="建设史停在第 184 次提交，可以切换提交前后"></a>
+  <a href="docs/images/route.webp"><img src="docs/images/route.webp" width="49%" alt="从插件到控制器，街道随两个文件之间的函数调用亮起"></a>
+</p>
+
 ### 二楼的第 94 行
 
-在默认提交 `7ccd4a2`，点右上角的「漫游」。你会站在 `core.controller.js` 门前。按 `E` 进楼，在「大纲」里点 `determineLastEvent`。[第 94 行](https://github.com/chartjs/Chart.js/blob/7ccd4a2d1463b0c5082de2538857554d9428d8d3/src/core/core.controller.js#L94)亮了，窗外是二楼的街口。滚到文件末尾，就到了 19 楼。
+在默认提交 `7ccd4a2` 的「地图」里点「漫游」。你会站在 `core.controller.js` 门前。想去别处，点小地图就能按文件名或地标导航。按 `E` 进楼，在「大纲」里点 `determineLastEvent`。[第 94 行](https://github.com/chartjs/Chart.js/blob/7ccd4a2d1463b0c5082de2538857554d9428d8d3/src/core/core.controller.js#L94)亮了，窗外是二楼的街口。滚到文件末尾，就到了 19 楼。
 
 <p>
   <a href="docs/images/entrance.webp"><img src="docs/images/entrance.webp" width="49%" alt="街道视角，门牌是 core.controller.js，按 E 进入"></a>
@@ -64,7 +75,8 @@ Git 城市在本机读取已提交的历史，不运行目标仓库里的程序�
 - [回放历史](docs/guide.md#地图和快捷键)　点「从头巡览」快速回放整个分支，按 `←` `→` 逐个查看提交。
 - [定位文件](docs/guide.md#进楼读源码)　按 `⌘ K` 或 `Ctrl K`，按语言筛选，再搜文件名或路径。回车定位，点「进入建筑」。
 - [找到主入口](docs/guide.md#市政厅与服务区)　金色的「市政厅」标记项目入口，例如 Go 服务的 `cmd/app/main.go`。
-- [追踪调用](docs/guide.md#行政区与业务路线)　打开「分析 → 业务路线 → 两点寻路」，沿调用、RPC 和接口声明查找关联。
+- [沿街追踪](docs/guide.md#建设史和调用路线)　点某栋楼的「调用道路」，选一条关系，对照调用处和定义处。
+- [跨服务寻路](docs/guide.md#行政区与业务路线)　打开「分析 → 业务路线 → 两点寻路」，沿调用、RPC 和接口声明查找关联。
 - [查看热点](docs/guide.md#城市健康)　在「分析 → 城市健康」里看哪些文件改得最勤、谁改过、楼龄有多长。
 - [比较分支](docs/guide.md#版本对比和合并历史)　点「对比」，给 A、B 各选一个分支和提交。本地仓库还可以展开合并历史。
 

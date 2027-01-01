@@ -3,7 +3,10 @@ import { GROUND, PAVING } from './buildings.ts'
 import { Batch, lit } from './geometry.ts'
 import { bridgeHalfWidth, HALF, LOT, PITCH, SIDEWALK, blockId, hash, random } from './layout.ts'
 import type { Block, Plan } from './layout.ts'
-import { car, ferrisWheel, lamp, metroStation, paints, park, tree } from './props.ts'
+import { car, ferrisWheel, lamp, metroStation, paints, tree } from './props.ts'
+import { planting } from './landing.ts'
+import { garden, pocket } from './gardens.ts'
+import { streetsOf, type StreetNetwork } from './streets.ts'
 import { bridge, ferry, tram, wharf, sailing } from './river.ts'
 import { WATER } from './sea.ts'
 import { plaza } from './plaza.ts'
@@ -14,7 +17,14 @@ const road = '#3f4853',
   lane = '#e0d4b2',
   foam = '#82a6b4'
 
-export function streets(b: Block, pavement: Batch, g: Batch, lod: number, detailOnly = false) {
+export function streets(
+  b: Block,
+  pavement: Batch,
+  g: Batch,
+  lod: number,
+  network: StreetNetwork,
+  detailOnly = false,
+) {
   const { x, z } = b
   if (!detailOnly) {
     pavement.box(x, -0.33, z, PITCH, 0.66, PITCH, road)
@@ -31,16 +41,55 @@ export function streets(b: Block, pavement: Batch, g: Batch, lod: number, detail
           alongX ? d : w,
           c,
         )
+      const segment = network.at(b, alongX, edge)
+      const main = segment.main
+      const laneWidth = main ? 0 : segment.kind === 'quay' ? 0.23 : 0.34
       if (!detailOnly) {
+        // Each block owns its half of a road. A single shared classification
+        // keeps the two curbs in agreement, even along the canal.
+        if (main) {
+          paint(0, HALF - 0.902, 0.004, 10.47, 1.804, '#383f47')
+          paint(0, HALF - 0.083, 0.018, 8.47, 0.056, '#e9af50')
+          paint(0, SIDEWALK + 0.242, 0.012, 8.11, 0.351, '#995647')
+          if (!lod)
+            for (let i = -2; i <= 2; i++) paint(i * 1.67, SIDEWALK + 0.237, 0.016, 0.51, 0.032, '#fce5b0')
+        } else {
+          paint(
+            0,
+            SIDEWALK + laneWidth / 2,
+            GROUND - 0.014,
+            10.47,
+            laneWidth,
+            segment.kind === 'quay' ? '#c0ac8d' : '#9e9686',
+          )
+          paint(0, HALF - 0.75, 0.003, 10.48, 1.493, segment.kind === 'quay' ? '#6e6d65' : '#53575c')
+        }
         paint(0, SIDEWALK - 0.06, GROUND + 0.004, 10.45, 0.114, curb)
-        paint(0, SIDEWALK + 0.17, 0.01, 10.38, 0.038, lane)
+        paint(0, SIDEWALK + (main ? 0.47 : laneWidth + 0.092), 0.016, 10.38, main ? 0.071 : 0.032, lane)
       }
       if (lod === 2) continue
       for (const end of [-1, 1]) {
-        for (let i = 0; i < 5; i++) paint(end * 4.81, HALF - 0.16 - i * 0.265, 0.013, 0.69, 0.137, lane)
-        paint(end * 4.28, HALF - 0.74, 0.013, 0.067, 1.23, lane)
+        for (let i = 0; i < (main ? 6 : 4); i++)
+          paint(end * 4.81, HALF - 0.16 - i * 0.265, 0.02, main ? 0.76 : 0.53, main ? 0.162 : 0.11, lane)
+        paint(end * 4.28, HALF - 0.74, 0.02, 0.067, 1.23, lane)
+        if (main && end === (alongX ? edge : -edge)) {
+          paint(end * 2.88, HALF - 0.855, 0.021, 1, 0.068, lane)
+          for (const s of [-1, 1]) {
+            const px = alongX ? x + end * 3.24 : x + edge * (HALF - 0.855)
+            const pz = alongX ? z + edge * (HALF - 0.855) : z + end * 3.24
+            pavement.plane(
+              px + (alongX ? 0 : 0.091 * s),
+              0.023,
+              pz + (alongX ? 0.091 * s : 0),
+              0.384,
+              0.064,
+              lane,
+              (alongX ? 0 : Math.PI * 0.5) + s * end * (alongX ? -0.58 : 0.58),
+            )
+          }
+        }
       }
-      for (let i = -3; i <= 3; i++) paint(i * 1.12, HALF - 0.73, 0.016, 0.36, 0.035, '#dcdccf')
+      if (!main) for (let i = -3; i <= 3; i++) paint(i * 1.12, HALF - 0.12, 0.016, 0.41, 0.035, '#dcdccf')
       if (lod === 0)
         for (let k = -4; k <= 4; k++) paint(k * 1.09, 4.8, GROUND + 0.006, 0.016, 0.76, '#b8bfc1')
     }
@@ -121,7 +170,7 @@ export function recedingLand(old: Plan, next: Plan, material: T.Material) {
   const base = new Batch()
   for (const [id, b] of old.blocks) {
     if (next.blocks.has(id) || b.canal) continue
-    streets(b, base, base, 2)
+    streets(b, base, base, 2, streetsOf(old))
     for (const [dx, dz] of [
       [0, 1],
       [1, 0],
@@ -155,7 +204,8 @@ export function landscape(plan: Plan, material: T.Material, lod: number) {
     const neighbor = plan.blocks.get(blockId(b.i + i, b.j + j))
     return !!neighbor && !neighbor.canal
   }
-  const parkBlock = all.filter((b) => b.park).sort((a, b) => b.z - a.z)[0]
+  const network = streetsOf(plan)
+  const parkBlock = all.find((b) => b.fair)
   const land = all.filter((b) => !b.canal)
   const front = land.reduce((a, b) => (b.z > a.z || (b.z === a.z && b.x > a.x) ? b : a))
   const back = land.reduce((a, b) => (b.z < a.z || (b.z === a.z && b.x < a.x) ? b : a))
@@ -182,7 +232,7 @@ export function landscape(plan: Plan, material: T.Material, lod: number) {
         }
         continue
       }
-      streets(block, pavement, g, lod)
+      streets(block, pavement, g, lod, network)
       for (const [dx, dz] of [
         [0, 1],
         [1, 0],
@@ -202,7 +252,7 @@ export function landscape(plan: Plan, material: T.Material, lod: number) {
           mobile.add(coach)
         }
       } else if (block.park) {
-        park(g, x, z, seed, block === parkBlock, lod)
+        garden(g, block, network.gardens.get(block)!, seed, lod)
         if (block === parkBlock && lod < 2) {
           const wheel = ferrisWheel(material)
           wheel.position.set(x, 3.39, z - 1.36)
@@ -229,53 +279,21 @@ export function landscape(plan: Plan, material: T.Material, lod: number) {
                 }
                 continue
               }
-              // Vacant, buildable sites remain green until a file appears.
-              g.plane(px, GROUND + 0.011, pz, 4.22, 4.29, '#638052')
-              g.plane(px, GROUND + 0.014, pz, 0.68, 4.3, '#a78f72')
-              for (const dir of [-1, 1]) {
-                for (const row of [-1, 1])
-                  tree(
-                    g,
-                    px + dir * 1.21,
-                    pz + row * 1.17,
-                    1.05 + rng() * 0.62,
-                    seed + dir + row * 6,
-                    lod > 0,
-                  )
-                g.box(px + dir * 1.28, 0.37, pz, 0.46, 0.24, 1.28, '#bf874f')
-                g.box(px + dir * 1.49, 0.62, pz, 0.077, 0.36, 1.28, '#d19b57')
-              }
-              for (let k = 0; k < 10; k++) {
-                const b = k % 2 === 0 ? -1 : 1
-                g.rock(
-                  px + b * (0.53 + rng() * 0.26),
-                  0.29,
-                  pz + rng() * 3.7 - 1.85,
-                  0.24,
-                  0.22,
-                  0.24,
-                  k % 3 ? '#51663d' : '#ad7043',
-                )
-              }
+              pocket(g, px, pz, seed + lot * 17, lod)
             }
-        for (const dir of [-1, 1]) {
-          if (lod === 2) continue
-          for (const end of [-1, 1]) {
-            const k = seed + dir * 145 + end * 63
-            const sx = x + end * (4.55 + rng() * 0.2),
-              sz = z + dir * (4.53 + rng() * 0.16)
-            g.shadow(sx, GROUND + 0.008, sz, 0.61, 0.59, PAVING)
-            tree(g, sx, sz, 0.86 + rng() * 0.44, k, lod > 0)
-            if (lod === 0)
-              tree(g, x + dir * 4.78, z + end * (1.07 + rng() * 1.81), 0.73 + rng() * 0.42, k * 34, true)
+        if (lod < 2)
+          for (const t of planting(block)) {
+            if (lod && t.inner) continue
+            if (!t.inner) g.shadow(t.x, GROUND + 0.008, t.z, 0.398, 0.41, PAVING)
+            tree(g, t.x, t.z, t.size, t.seed, lod > 0)
           }
+        for (const dir of [-1, 1]) {
           if (lod === 0) {
             g.plane(x, GROUND + 0.014, z + dir * 2.78, 0.64, 3.46, '#657652')
             for (let i = 1; i <= 3; i++) {
               g.rock(x, GROUND + 0.18, z + dir * (i + 0.65), 0.36, 0.36, 0.49, '#556e48', rng() * 3)
             }
           }
-          if (lod === 0) tree(g, x + dir * 0.06, z + dir * 3.96, 0.68 + rng() * 0.26, seed * dir)
         }
       }
       if (lod < 2) {

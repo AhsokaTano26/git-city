@@ -1,3 +1,4 @@
+import type { Presentation } from './city/chapter.ts'
 import type { OpenOptions } from '../shared/model.ts'
 import type { CameraPosition } from './city/camera.ts'
 import type { Layers } from './city/transport.ts'
@@ -49,6 +50,7 @@ export interface Reading {
 export interface Resume {
   request: OpenOptions
   selected?: string
+  destination?: string
   district?: string
   back?: Endpoint
   review?: ReviewState
@@ -59,6 +61,7 @@ export interface Resume {
   camera?: CameraPosition
   layers?: Layers
   study?: StudyState
+  presentation?: Presentation
 }
 const key = 'git-city.tab.v1'
 
@@ -70,6 +73,7 @@ export function resume(): Resume | undefined {
     const data = JSON.parse(raw)
     if (!data?.request || typeof data.request.commit !== 'string' || typeof data.request.branch !== 'string')
       return
+    if (typeof data.destination !== 'string') delete data.destination
     const validEndpoint = (v: Endpoint) => v && typeof v.id === 'string' && typeof v.branch === 'string'
     for (const key of ['review', 'fromDiff']) {
       const review = data[key]
@@ -108,6 +112,23 @@ export function resume(): Resume | undefined {
           (!Number.isSafeInteger(data.reading.line) || data.reading.line < 1)))
     )
       delete data.reading
+    const tour = data.presentation
+    const validChapter = (s: any) =>
+      s?.mode === 'story' &&
+      Number.isSafeInteger(s.index) &&
+      s.index >= 0 &&
+      (s.before === undefined || typeof s.before === 'boolean')
+    if (
+      tour &&
+      !validChapter(tour) &&
+      !(
+        tour.mode === 'route' &&
+        (tour.id === undefined || typeof tour.id === 'string') &&
+        (tour.origin === undefined || typeof tour.origin === 'string') &&
+        (tour.back === undefined || validChapter(tour.back))
+      )
+    )
+      delete data.presentation
     if (![0, 0.5, 1, 2, 4, 8].includes(data.speed)) delete data.speed
     if (typeof data.skip !== 'boolean') delete data.skip
     return data

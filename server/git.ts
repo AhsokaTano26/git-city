@@ -25,6 +25,7 @@ export interface Contribution {
 export interface Project {
   name: string
   branches: Map<string, string>
+  tags?: Map<string, string>
   current: string
   shallow: boolean
   scope: string
@@ -485,16 +486,23 @@ export async function localProject(path: string, folder = ''): Promise<Project> 
     await git(root, [
       'for-each-ref',
       '--sort=-committerdate',
-      '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(symref)',
+      '--format=%(refname)%00%(objectname)%00%(HEAD)%00%(symref)%00%(*objectname)',
       'refs/heads',
       'refs/remotes',
+      'refs/tags',
     ])
   ).toString()
   const branches = new Map<string, string>()
+  const tags = new Map<string, string>()
   let current = ''
   for (const row of refs.split('\n')) {
-    const [ref, hash, star, symbolic] = row.split('\0')
+    const [ref, hash, star, symbolic, peeled] = row.split('\0')
     if (!ref || symbolic || !oid.test(hash)) continue
+    if (ref.startsWith('refs/tags/')) {
+      const name = ref.slice('refs/tags/'.length)
+      if (/^v?\d+\.\d+(?:\.\d+)?$/i.test(name)) tags.set(peeled || hash, name)
+      continue
+    }
     const remote = ref.startsWith('refs/remotes/')
     const short = ref.replace(/^refs\/(heads|remotes)\//, '')
     branches.set(remote ? 'remotes/' + short : short, hash)
@@ -515,6 +523,7 @@ export async function localProject(path: string, folder = ''): Promise<Project> 
     name: basename(root).replace(/\.git$/, ''),
     current: current || [...branches.keys()][0],
     branches,
+    tags,
     shallow,
     scope,
     demo: false,

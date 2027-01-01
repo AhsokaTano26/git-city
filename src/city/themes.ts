@@ -1,3 +1,4 @@
+import { serviceName, transitPattern } from '../../shared/zoning.ts'
 import { base } from '../../shared/model.ts'
 import type { Theme } from '../../shared/model.ts'
 
@@ -18,7 +19,7 @@ export type Landmark = keyof typeof places
 type Rule = { kind: Landmark; name?: string; zone?: string }
 
 const general: [RegExp, Rule][] = [
-  [/^(gateway|api|ingress|proxy|router|edge)$/, { kind: 'station' }],
+  [transitPattern, { kind: 'station' }],
   [/^(users?|accounts?|members?|profile)$/, { kind: 'registry' }],
   [/^(notifications?|notifier|mail|mailers?|mq|queue|messages?)$/, { kind: 'post' }],
   [/^(storage|database|db|data|files?|catalog|documents?|archive)$/, { kind: 'records' }],
@@ -44,7 +45,7 @@ export function resolveTheme(areas: string[], selection: Theme = 'auto') {
 
 export function landmarkFor(area: string, theme: Theme) {
   const service = base(area)
-  const id = service.toLowerCase().replace(/[-_](?:service|api|server)$/, '')
+  const id = serviceName(area)
   const rule = (theme === 'harbor' && Object.hasOwn(harbor, id) ? harbor[id] : undefined) ??
     general.find(([pattern]) => pattern.test(id))?.[1] ?? {
       kind: 'bureau' as const,

@@ -157,7 +157,7 @@ export function metroStation(g: Batch, x: number, z: number, sign: number) {
   for (let i = 0; i < 4; i++) g.beam(pts[i], pts[i + 1], 0.064, lit('#ffeeaa', 1.24))
 }
 
-export function park(g: Batch, x: number, z: number, seed: number, wheel: boolean, lod: number) {
+export function fairground(g: Batch, x: number, z: number, seed: number, lod: number) {
   const rng = random(seed)
   g.plane(x, 0.13, z, 9.72, 9.72, '#65704c')
   g.plane(x, 0.145, z + 0.65, 9.7, 1.02, '#f5e1ba')
@@ -192,7 +192,6 @@ export function park(g: Batch, x: number, z: number, seed: number, wheel: boolea
     g.post(px, 1.38, pz, 0.76, 0.06, 0.49, i ? red : ivory, 10)
     g.post(px, 0.59, pz, 0.44, 0.46, 0.08, ivory, 10)
   }
-  if (!wheel) return
   for (const i of [-1, 1])
     for (const dir of [-1, 1]) {
       g.beam([x + i * 1.63, 0.16, z - 1.36 + dir * 0.71], [x, 3.39, z - 1.36 + dir * 0.34], 0.126, ivory, 6)

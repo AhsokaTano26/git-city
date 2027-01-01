@@ -33,7 +33,16 @@ export function lamps(day: T.IUniform<number>) {
   })
   const points = new T.Points(new T.BufferGeometry(), material)
   points.frustumCulled = false
-  function place(plan: Plan, detail: boolean) {
+  // Follow a rising façade without switching off every other light in town.
+  const moving: { index: number; height: number; scale: T.Vector3 }[] = []
+  function sync() {
+    if (!moving.length) return
+    const position = points.geometry.getAttribute('position')
+    for (const { index, height, scale } of moving) position.setY(index, GROUND + height * scale.y)
+    position.needsUpdate = true
+  }
+  function place(plan: Plan, detail: boolean, towers: ReadonlyMap<string, { mesh: T.Mesh | null }>) {
+    moving.length = 0
     const coords: number[] = [],
       colors: number[] = [],
       radii: number[] = []
@@ -54,6 +63,7 @@ export function lamps(day: T.IUniform<number>) {
         }
       }
       for (const s of plan.sites.values()) {
+        const first = radii.length
         const { base } = elevation(s)
         const z = s.z + s.front * (s.d / 2 + 0.36)
         for (const sign of [-1, 1]) {
@@ -73,6 +83,11 @@ export function lamps(day: T.IUniform<number>) {
         if (s.height > 17.6 && !s.use.landmark && s.use.purpose !== 'lab') {
           bulb(s.x, GROUND + s.height + 0.47 + (s.height > 20 ? 4.08 : 2.6) * 1.09, s.z, 1.32, 0xff3425, 0.89)
         }
+        const scale = towers.get(s.file.path)?.mesh?.scale
+        if (scale && scale.y !== 1) {
+          for (let i = first; i < radii.length; i++)
+            moving.push({ index: i, height: coords[3 * i + 1] - GROUND, scale })
+        }
       }
     }
     const geo = points.geometry
@@ -81,6 +96,7 @@ export function lamps(day: T.IUniform<number>) {
     geo.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
     geo.setAttribute('radius', new T.Float32BufferAttribute(radii, 1))
     geo.setDrawRange(0, radii.length)
+    sync()
   }
-  return { points, place, material }
+  return { points, place, sync, material }
 }

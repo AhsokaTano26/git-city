@@ -1,5 +1,4 @@
 import { strict as assert } from 'node:assert'
-import { once } from 'node:events'
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,14 +18,16 @@ async function start(t: TestContext) {
     if (server.exitCode === null) server.kill()
   })
   const lines = createInterface({ input: server.stdout })
-  const [output] = await Promise.race([
-    once(lines, 'line'),
-    once(server, 'exit').then(() => {
-      throw new Error('Server exited before binding')
-    }),
-  ])
-  const url = String(output).match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0]
-  assert.ok(url)
+  // A stale client can cause the server to print build progress before
+  // it announces the loopback port. Wait for the actual listening URL.
+  const url = await new Promise<string>((resolve, reject) => {
+    lines.on('line', (line) => {
+      const url = line.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0]
+      if (url) resolve(url)
+    })
+    server.once('error', reject)
+    server.once('exit', () => reject(new Error('Server exited before binding')))
+  })
   const browser = await chromium.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
@@ -518,6 +519,20 @@ test('live desktop motion, animated entry and automatic playback', { timeout: 12
       }),
   )
   assert.ok(!still.equals(await page.screenshot({ clip })), 'the 3D scene animates at rest')
+  stage('Reloading an overview selection without flying into the building')
+  // Click the building under the pin, not the pin that focuses the district.
+  const core = await button('core').boundingBox()
+  assert.ok(core)
+  await page.mouse.click(core.x + core.width / 2, core.y + core.height + 43)
+  const card = page.locator('.building-card h2')
+  const file = await card.innerText()
+  const marker = button('helpers')
+  const before = await marker.boundingBox()
+  assert.ok(before)
+  await page.reload()
+  await card.filter({ hasText: file }).waitFor()
+  assert.deepEqual(await marker.boundingBox(), before, 'the overview stays framed on the same streets')
+  await button('关闭详情').click()
   stage('Entering the controller and leaving it')
   await button('漫游').click()
   await page.locator('.walk-hint button').filter({ hasText: 'core.controller.js' }).click()
@@ -804,6 +819,177 @@ test(
     await match('.reader footer', '规则')
     await match('.reader .source-line .hljs-keyword', 'Module')
     assert.ok(await page.locator('.reader footer').evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    await checkPage(page)
+  },
+)
+
+test('construction history, unchanged versions and guided call sites', desktop, async (t) => {
+  const { browser, url, stage, monitor, checkPage } = await start(t)
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+    locale: 'zh-CN',
+    reducedMotion: 'reduce',
+  })
+  monitor(page)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const wait = (locator: string, label: string) =>
+    page.locator(locator).filter({ hasText: label }).first().waitFor()
+  stage('Jumping to an expansion, checking both adjacent commits and restoring the earlier view')
+  await page.goto(url + '#story')
+  await wait('.show-title h2', '从 6 栋到 35 栋')
+  assert.equal(await page.locator('.story-stop').count(), 8)
+  await wait('.show-sha', '4248247')
+  await wait('.totals', '35 建筑')
+  await button('提交前').click()
+  await wait('.show-sha', '98a995d')
+  await wait('.totals', '6 建筑')
+  await page.reload()
+  await wait('.show-title h2', '改动前有 6 栋')
+  assert.equal(await button('提交前').getAttribute('aria-pressed'), 'true')
+  await button('提交后').click()
+  await wait('.totals', '35 建筑')
+  await page.keyboard.press('ArrowRight')
+  await wait('.show-title h2', '53 栋到 46 栋')
+  await button('播放建设史').click()
+  await wait('.show-title h2', '引入 TypeScript')
+  await button('暂停').click()
+  await page.locator('.story-stop').nth(6).click()
+  await wait('.show-title h2', 'TypeScript 过半')
+  await wait('.show-title p', '45 栋增至 46 栋')
+  await wait('.area-pin', 'core.animation.ts')
+  await button('提交前').click()
+  await wait('.area-pin', 'core.animation.js')
+  await button('切换到白天').click()
+  await button('切换到夜晚').click()
+  await page.locator('.story-stop').nth(5).click()
+  await wait('.show-title h2', '版本 4.4.0')
+  await button('最近改动').click()
+  await page.getByLabel('筛选变更').waitFor()
+  await button('退出对比').click()
+  await wait('.show-sha', '7ccd4a2')
+  stage('Selecting a method with the keyboard, opening both ends and returning to the original stop')
+  await button('调用路线').click()
+  await wait('.show-title h2', 'Chart.getDatasetMeta')
+  await wait('.road-end code', 'chart.getDatasetMeta')
+  await page.waitForFunction(() => document.querySelector('.street-line')?.getAttribute('d')?.includes('L'))
+  assert.equal(await page.locator('.roof-pin:visible').count(), 2)
+  await button('选择路线').click()
+  const query = page.getByLabel('搜索调用路线')
+  await query.fill('no-known-call-like-this')
+  await wait('.route-dialog', '没有匹配')
+  await query.fill('src/core')
+  await query.press('ArrowDown')
+  assert.equal(await query.getAttribute('aria-activedescendant'), 'road-option-1')
+  await query.fill('plugin.colors.ts getDatasetMeta')
+  await query.press('Enter')
+  await page.locator('.route-dialog').waitFor({ state: 'hidden' })
+  await page.locator('.road-end').last().click()
+  await wait('.marked-row', 'getDatasetMeta(datasetIndex)')
+  await button('打开定义文件').click()
+  await page.locator('.source-line.marked[data-line="852"]').waitFor()
+  await button('离开建筑').click()
+  await page.locator('.roof-pin').first().click()
+  await button('打开调用文件').click()
+  await page.locator('.source-line.marked[data-line="58"]').waitFor()
+  await button('离开建筑').click()
+  await page.reload()
+  await wait('.road-end code', 'chart.getDatasetMeta')
+  await button('返回建设史').click()
+  await wait('.show-title h2', '版本 4.4.0')
+  await button('城市地图').click()
+  await button('版本对比').click()
+  await button('查看最近一次源码变化').click()
+  await page.getByLabel('筛选变更').waitFor()
+  await button('退出对比').click()
+  await checkPage(page)
+})
+
+test(
+  'portrait building drawer, landscape route and pedestrian navigation survive a reload',
+  touch,
+  async (t) => {
+    const { browser, url, stage, monitor, checkPage } = await start(t)
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      locale: 'zh-CN',
+      reducedMotion: 'reduce',
+    })
+    monitor(page)
+    const tap = (name: string) => page.getByRole('button', { name, exact: true }).tap()
+    const wait = (selector: string, text: string) =>
+      page.locator(selector).filter({ hasText: text }).first().waitFor()
+    await page.goto(url + '#routes')
+    await wait('.road-end', 'L852')
+    await page.locator('.road-end').last().tap()
+    await wait('.call-samples', 'getDatasetMeta(datasetIndex)')
+    await tap('关闭')
+    for (const [width, height] of [
+      [320, 568],
+      [568, 320],
+      [844, 390],
+      [360, 740],
+      [768, 1024],
+      [390, 844],
+    ]) {
+      await page.setViewportSize({ width, height })
+      await page.waitForFunction(() => {
+        const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect()
+        const boxes = [...document.querySelectorAll('.roof-pin:not([hidden])')].map((b) =>
+          b.getBoundingClientRect(),
+        )
+        const overlap = (a: DOMRect, b: DOMRect) =>
+          a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom
+        return (
+          document.documentElement.scrollWidth <= innerWidth &&
+          boxes.length === 2 &&
+          !overlap(boxes[0], boxes[1]) &&
+          boxes.every(
+            (box) =>
+              box.width &&
+              box.left >= 0 &&
+              box.right <= innerWidth &&
+              box.top >= rect('.toolbar').bottom &&
+              box.bottom <= rect('.road-dock').top &&
+              !overlap(box, rect('.map-zoom')) &&
+              !overlap(box, rect('.show-title')),
+          )
+        )
+      })
+    }
+    stage('A touch selection keeps the original building when returning from a single route')
+    await tap('城市地图')
+    await tap('搜索文件')
+    const field = page.getByPlaceholder('输入文件名或目录路径')
+    await field.fill('core.controller.js')
+    await field.press('Enter')
+    await wait('.building-card h2', 'core.controller.js')
+    const box = await page.locator('.building-card').boundingBox()
+    assert.ok(box && box.height < 180)
+    assert.ok(await page.getByRole('button', { name: '下一次提交', exact: true }).isVisible())
+    await tap('展开建筑详情')
+    await page.locator('.edge-row').first().locator('button').first().tap()
+    await page.locator('.road-end').first().waitFor()
+    await tap('返回建筑')
+    await wait('.building-card h2', 'core.controller.js')
+    await tap('漫游')
+    await wait('.walk-hint', 'core.controller.js')
+    await tap('选择步行目的地')
+    const target = page.getByPlaceholder('输入地标、文件名或目录路径')
+    await target.fill('plugin.colors.ts')
+    await target.press('Enter')
+    await wait('.street-goal', 'plugin.colors.ts')
+    await wait('.street-hint', '街区')
+    await page.reload()
+    await wait('.street-goal', 'plugin.colors.ts')
+    await page.locator('.walk-hint button').tap()
+    await wait('.reader h1', 'core.controller.js')
+    await tap('离开建筑')
+    await wait('.street-goal', 'plugin.colors.ts')
+    await tap('结束导航')
+    await tap('退出漫游')
+    await page.getByRole('slider').waitFor()
     await checkPage(page)
   },
 )

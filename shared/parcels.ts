@@ -1,5 +1,5 @@
 import { base, folder } from './model.ts'
-import { entryRank, neighborhood, purpose } from './zoning.ts'
+import { entryRank, neighborhood, purpose, serviceName, transitPattern } from './zoning.ts'
 import type { Parcel, SourceFile } from './model.ts'
 
 // One block has four numbered lots. A public building takes the whole block.
@@ -7,9 +7,17 @@ import type { Parcel, SourceFile } from './model.ts'
 export const wholeBlock = 4
 export const maxBuildings = 4000
 export const publicGarden = { i: 0, j: 1 }
-type Cell = { i: number; j: number; used: number; area: string }
+type Cell = { i: number; j: number; used: number; area: string; bureau?: boolean }
 type Change = { updates: [string, string][] }
-type Arrival = { path: string; area: string; rank: number; publicSite: boolean; side: number; sector: number }
+type Arrival = {
+  path: string
+  area: string
+  rank: number
+  publicSite: boolean
+  station: boolean
+  side: number
+  sector: number
+}
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
 function direction(key: string) {
@@ -29,6 +37,7 @@ function arrival(path: string, scope: string, entry?: boolean): Arrival {
     area,
     rank,
     publicSite: isFinite(rank) || isFinite(service),
+    station: isFinite(service) && transitPattern.test(serviceName(area)),
     side,
     sector: direction(base(area)),
   }
@@ -68,14 +77,17 @@ export class Parcels {
       const { parcel, cell } = previous
       this.ended.set(parcel, index)
       cell.used &= ~(parcel.lot === wholeBlock ? 15 : 1 << parcel.lot)
-      if (!cell.used) cell.area = ''
+      if (!cell.used) {
+        cell.area = ''
+        cell.bureau = false
+      }
       open.add(cell)
       live.delete(path)
       if (!this.removals.has(index)) this.removals.set(index, [])
       this.removals.get(index)!.push(parcel)
     }
     const settle = (item: Arrival, index: number, extent: number) => {
-      const { path, area, rank, publicSite, side, sector } = item
+      const { path, area, rank, publicSite, station, side, sector } = item
       const civic = Number.isFinite(rank)
       const block = centers.get(area)
       const street = lastLot.get(folder(path))
@@ -91,6 +103,12 @@ export class Parcels {
         u = u * 0.38 + street.i * 0.62
         v = v * 0.38 + street.j * 0.62
       }
+      // Keep a gateway on the civic waterfront. Later service files
+      // prefer the frontage of their own bureau before spilling inland.
+      if (station) {
+        u = Math.cos(sector) < 0 ? -1 : 1
+        v = 0
+      }
       if (civic) u = v = 0
       let best: Cell | undefined,
         cost = Infinity
@@ -104,7 +122,11 @@ export class Parcels {
           const spread = i * i + j * j
           const share = cell.used ? (cell.area === area ? -6 : -0.8) : 0
           const frontage = publicSite && j > 0 ? 0.82 : 0
-          const score = close + spread * (block ? 0.27 : 0.15) + share + frontage
+          const corridor =
+            !publicSite && block?.bureau && block.area === area
+              ? Math.min(Math.abs(j - block.j), 2) * 0.62
+              : 0
+          const score = close + spread * (block ? 0.27 : 0.15) + share + frontage + corridor
           if (score < cost) {
             cost = score
             best = cell
@@ -117,6 +139,7 @@ export class Parcels {
       cell.used |= publicSite ? 15 : 1 << lot
       if (cell.used === 15) open.delete(cell)
       if (!cell.area) cell.area = area
+      if (publicSite) cell.bureau = true
       if (!block || publicSite) centers.set(area, cell)
       lastLot.set(folder(path), cell)
       const parcel = { i: cell.i, j: cell.j, lot, born: index }
@@ -147,6 +170,7 @@ export class Parcels {
         (a, b) =>
           a.rank - b.rank ||
           Number(b.publicSite) - Number(a.publicSite) ||
+          Number(b.station) - Number(a.station) ||
           byName(a.area, b.area) ||
           byName(a.path, b.path),
       )

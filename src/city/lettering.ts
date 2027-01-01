@@ -2,8 +2,9 @@ import * as T from 'three'
 import { base, folder } from '../../shared/model.ts'
 import type { Plan, Site } from './layout.ts'
 import { palette } from './layout.ts'
-import { GROUND, elevation } from './buildings.ts'
-import { plaque } from './landmarks.ts'
+import { GROUND } from './buildings.ts'
+import { nameplate } from './landing.ts'
+import { streetsOf } from './streets.ts'
 
 const CAPACITY = 32
 const columns = 4,
@@ -98,14 +99,21 @@ export class StreetSigns {
       ctx.fillText(text, 309, letterHeight / 2 - 2, 334)
     } else ctx.fillText(text, letterWidth / 2, letterHeight / 2 - 3, letterWidth - 32)
     ctx.translate(0, letterHeight)
-    ctx.fillStyle = ['#10524e', '#16526b', '#125956', '#265164'][site.style % 4]
+    const main = this.plan && streetsOf(this.plan).frontage(site).main
+    ctx.fillStyle = main ? '#81421d' : ['#10524e', '#16526b', '#125956', '#265164'][site.style % 4]
     ctx.fillRect(0, 0, letterWidth, tile - letterHeight)
     ctx.lineWidth = 4
     ctx.strokeStyle = ctx.fillStyle = '#ffefca'
     ctx.strokeRect(9, 9, letterWidth - 18, tile - letterHeight - 18)
     ctx.fillRect(82, 11, 3, tile - letterHeight - 22)
-    ctx.fillRect(25, 39, 44, 35)
-    ctx.fillRect(25, 32, 20, 13)
+    if (main) {
+      ctx.font = 'bold 28px system-ui,sans-serif'
+      ctx.fillText('主', 46, 39)
+      ctx.fillText('街', 46, 73)
+    } else {
+      ctx.fillRect(25, 39, 44, 35)
+      ctx.fillRect(25, 32, 20, 13)
+    }
     ctx.font = 'bold 62px Menlo, Consolas, monospace'
     const dir = folder(site.file.path)
     const street = Array.from(dir === '.' ? '/' : dir)
@@ -145,27 +153,17 @@ export class StreetSigns {
         for (let j = 0; j < vertices; j++) this.positions.setXYZ(idx + j, 0, 0, 0)
         continue
       }
+      const { half, y, z } = nameplate(s)
+      const width = half * s.front
+      const extent = s.use.landmark ? 0.207 : 0.135
+      this.positions.setXYZ(idx, s.x - width, y - extent, z)
+      this.positions.setXYZ(idx + 1, s.x + width, y - extent, z)
+      this.positions.setXYZ(idx + 2, s.x + width, y + extent, z)
+      this.positions.setXYZ(idx + 3, s.x - width, y + extent, z)
       if (s.use.landmark) {
-        const sign = plaque(s)
-        const y = sign.y + GROUND,
-          z = s.z + s.front * (sign.z + 0.046),
-          w = sign.w * 0.5 * s.front
-        this.positions.setXYZ(idx, s.x - w, y - 0.207, z)
-        this.positions.setXYZ(idx + 1, s.x + w, y - 0.207, z)
-        this.positions.setXYZ(idx + 2, s.x + w, y + 0.207, z)
-        this.positions.setXYZ(idx + 3, s.x - w, y + 0.207, z)
         for (let j = 4; j < vertices; j++) this.positions.setXYZ(idx + j, 0, 0, 0)
         continue
       }
-      const y = GROUND + elevation(s).base * 0.86 + 0.159
-      const width = s.w * 0.39 * s.front
-      const z = s.z + s.front * (s.d / 2 + 0.224)
-      const bottom = y - 0.135,
-        top = y + 0.135
-      this.positions.setXYZ(idx, s.x - width, bottom, z)
-      this.positions.setXYZ(idx + 1, s.x + width, bottom, z)
-      this.positions.setXYZ(idx + 2, s.x + width, top, z)
-      this.positions.setXYZ(idx + 3, s.x - width, top, z)
       const height = GROUND + 2.08
       for (const side of [-1, 1]) {
         const n = idx + (side > 0 ? 4 : 8)

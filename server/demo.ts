@@ -2,6 +2,9 @@ import { readFile } from 'node:fs/promises'
 import { brotliDecompressSync } from 'node:zlib'
 import type { Change, Project } from './git.ts'
 
+// Release bundled as the default view of the offline archive.
+export const demoStart = '7ccd4a2d1463b0c5082de2538857554d9428d8d3'
+
 export interface Archive {
   branches: Record<string, Change[]>
   groups: { ids: string[]; encoded: string }[]
@@ -28,6 +31,7 @@ async function readDemo(): Promise<Project> {
     demo: true,
     current: 'master',
     branches: new Map(heads),
+    tags: new Map([[demoStart, 'v4.4.0']]),
     shallow: false,
     history: async (head) => logs.get(head)!,
     async blobs(ids) {

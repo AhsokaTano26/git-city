@@ -2,6 +2,7 @@ import { Batch, lit, mix, shade, tint } from './geometry.ts'
 import type { Tint, XYZ } from './geometry.ts'
 import { palette, random } from './layout.ts'
 import type { Site } from './layout.ts'
+import { architecture, arcade, awning, crown } from './architecture.ts'
 import { civicBuilding } from './landmarks.ts'
 
 export const PAVING = '#aaa49a'
@@ -18,21 +19,44 @@ const brick = ['#934936', '#b97550', '#a46351', '#ab6245', '#a05237']
 export function elevation(site: Site) {
   const { height: h, seed, style } = site
   const { purpose, landmark } = site.use
+  const family = architecture(site)
   const flat =
     purpose === 'lab' ||
     purpose === 'utility' ||
     purpose === 'data' ||
     purpose === 'guard' ||
     purpose === 'contract'
-  const tower = !landmark && (h > 12.4 || ((style === 0 || style === 7 || purpose === 'data') && h > 7.4))
-  const mill = !landmark && !flat && !tower && (purpose === 'workshop' || (h < 4.65 && seed % 3 === 1))
+  const tower =
+    !landmark &&
+    (h > 12.4 || ((style === 0 || style === 7 || family === 'deco' || purpose === 'data') && h > 7.4))
+  const mill =
+    !landmark &&
+    !flat &&
+    !tower &&
+    (purpose === 'workshop' || (family === 'industrial' && h < 6.3 && seed % 3 !== 1))
   const gable =
-    !landmark && !flat && !tower && !mill && (h < 4.7 || (style === 2 && h < 7.4)) && seed % 4 !== 2
+    !landmark &&
+    !flat &&
+    !tower &&
+    !mill &&
+    (h < 4.7 || (family === 'terrace' && h < 7.4)) &&
+    family !== 'glass' &&
+    seed % 4 !== 2
   const roof = mill ? Math.min(h * 0.23, 0.55) : gable ? Math.min(0.93, h * 0.29) : 0.085
   const top = h - roof,
     base = Math.min(tower ? 1.52 : 1.22, top * 0.87)
   const upper = Math.max(0, Math.round((top - base) / (tower ? 0.8 : 1.02)))
-  return { tower, mill, gable, top, base, roof, floors: upper + 1, step: (top - base) / Math.max(upper, 1) }
+  return {
+    family,
+    tower,
+    mill,
+    gable,
+    top,
+    base,
+    roof,
+    floors: upper + 1,
+    step: (top - base) / Math.max(upper, 1),
+  } as const
 }
 
 // A slender riveted radio mast, water tank, or bank of fans breaks up the roof silhouette.
@@ -169,7 +193,7 @@ function equipment(g: Batch, site: Site, w: number, d: number, detail: boolean) 
 type Tier = { first: number; end: number; bottom: number; top: number; w: number; d: number }
 function tiers(site: Site): Tier[] {
   const { w, d, seed, height: h } = site
-  const { top, base, step, floors, tower } = elevation(site)
+  const { family, top, base, step, floors, tower } = elevation(site)
   const n = floors - 1
   const breaks =
     tower && n > 8
@@ -180,7 +204,11 @@ function tiers(site: Site): Tier[] {
           : seed % 4 === 1
             ? [0, n - 3, n]
             : [0, Math.floor(n * 0.21), n]
-      : [0, n]
+      : family === 'deco' && n >= 4
+        ? [0, n - 1, n]
+        : family === 'terrace' && n >= 5 && seed % 2 === 0
+          ? [0, n - 2, n]
+          : [0, n]
   return breaks.slice(1).map((end, i) => ({
     first: breaks[i],
     end,
@@ -196,16 +224,21 @@ function tiers(site: Site): Tier[] {
 export function building(site: Site, lod: number) {
   if (site.use.landmark) return civicBuilding(site, lod, elevation(site).floors)
   const { w, d, front, seed, style, height: h } = site
-  const { tower, mill, gable, top, base, step, roof } = elevation(site)
+  const { family, tower, mill, gable, top, base, step, roof } = elevation(site)
   const g = new Batch(),
     p = palette[style],
     rng = random(seed)
   const warehouse =
     mill ||
-    (site.use.purpose !== 'lab' &&
-      !tower &&
-      (site.use.purpose === 'archive' || style === 2 || seed % 7 === 0))
-  const stone = mix(p.wall, '#dbc6ac', 0.09 + rng() * 0.25)
+    (site.use.purpose !== 'lab' && !tower && (site.use.purpose === 'archive' || family === 'industrial'))
+  const stone =
+    family === 'glass'
+      ? mix('#83acb8', '#d0e1dc', 0.39)
+      : family === 'arcade'
+        ? mix('#d29263', '#ebca98', rng())
+        : family === 'deco'
+          ? mix('#b7aa93', p.wall, 0.5)
+          : mix(p.wall, '#ebc799', 0.14 + rng() * 0.285)
   const wall =
     site.use.purpose === 'lab'
       ? mix(p.wall, '#d6e0d8', 0.65)
@@ -217,25 +250,48 @@ export function building(site: Site, lod: number) {
   const cap = gable || mill ? roofs[seed % roofs.length] : p.roof
   const trim = tower ? mix(coping, p.wall, 0.51) : mix(coping, p.wall, 0.21)
   const concrete = shade(wall, 0.69)
-  const ribbed = tower && seed % 3 !== 0
-  const apartments = !tower && !warehouse && h > 4.4 && seed % 3 !== 2
+  const ribbed = tower && (seed % 3 !== 0 || family === 'deco')
+  const apartments = !tower && !warehouse && h > 4.4 && family === 'terrace'
   const canopy = base * 0.86
 
   g.plane(0, 0.003, 0, w + 0.34, d + 0.34, '#625e5b')
   if (lod === 2) {
     g.box(0, h / 2, 0, w, h, d, wall, true, concrete)
-    g.box(0, h - 0.03, 0, w + 0.12, 0.115, d + 0.12, cap)
+    g.box(0, h - 0.03, 0, w + 0.12, 0.115, d + 0.12, family === 'glass' ? copper : cap)
+    if (family === 'deco' || family === 'industrial')
+      g.box(0, h + 0.138, 0, w * 0.55, 0.279, d * 0.58, family === 'deco' ? trim : zinc)
     for (let k = base; k < h - 0.06; k += 1.98) {
       g.box(0, k, 0, w + 0.031, 0.172, d + 0.031, rng() > 0.64 ? lit('#efbd73', 0.61) : p.glass)
     }
     g.box(0, base * 0.41, front * (d / 2 + 0.03), 0.94, base * 0.82, 0.08, lit('#efa364', 0.5))
     return g.geometry()
   }
+  // Street-only props must not consume the sequence that lights the next
+  // pane. The same façade is rebuilt when a block enters or leaves close-up.
+  const detail = random(~seed)
   const levels = tiers(site)
   for (const [ti, tier] of levels.entries()) {
     const { bottom, top: lip, w: tw, d: td } = tier
     const hh = lip - bottom
     g.box(0, bottom + hh / 2, 0, tw, hh, td, wall, true, concrete)
+    if (family === 'deco' && lip > base + 0.51) {
+      for (const s of [-1, 1]) {
+        const low = Math.max(bottom, base + 0.211)
+        const extent = lip - low
+        for (const end of [-1, 1]) {
+          g.box(s * (tw * 0.5 - 0.166), low + extent / 2, end * td * 0.5, 0.148, extent, 0.197, '#d7c095')
+          g.box(
+            s * (tw * 0.5 - 0.166),
+            lip - 0.091,
+            end * td * 0.5,
+            0.176,
+            0.134,
+            0.214,
+            lit('#f4b959', 0.51),
+          )
+        }
+      }
+    }
     if (ti < levels.length - 1) {
       g.box(0, lip, 0, tw + 0.09, 0.105, td + 0.09, trim)
       g.plane(0, lip + 0.06, 0, tw - 0.14, td - 0.14, zinc)
@@ -293,9 +349,12 @@ export function building(site: Site, lod: number) {
             if (!tower || i % 2 === 0) panel(x, y, 0.025, height, 0.029, tower ? zinc : concrete)
             if (warehouse) panel(x, y + height * 0.68, paneW, 0.041, 0.032, iron)
             if (!tower && !apartments) panel(x, y - 0.055, paneW + 0.115, 0.06, 0.028, trim)
-            if (rng() < 0.24) panel(x, y + height * 0.64, paneW, height * 0.36, 0.035, shade(sky, 0.95))
+            if (detail() < 0.24) panel(x, y + height * 0.64, paneW, height * 0.36, 0.035, shade(sky, 0.95))
           }
         }
+        if (family === 'glass' && (k % 2 || !tower))
+          box(0, level + 0.073, 0.086, width + 0.149, 0.093, 0.253, '#dae4de')
+        if (family === 'arcade' && k % 2 === 1) box(0, level, 0.079, width + 0.046, 0.135, 0.176, trim)
         if (lod) continue
         if (apartments && alongX) {
           box(0, level + 0.06, 0.105, width - 0.14, 0.096, 0.32, trim)
@@ -349,7 +408,7 @@ export function building(site: Site, lod: number) {
             for (let j = 0; j < 7; j++) {
               const x = cx + (j - 3) * cw * 0.124
               const color = ['#8c4630', '#343d3e', '#bb7c43', '#435355', '#a05839'][(seed + j) % 5]
-              panel(x, counter + 0.035, cw * 0.098, 0.052 + rng() * 0.137, 0.06, color)
+              panel(x, counter + 0.035, cw * 0.098, 0.052 + detail() * 0.137, 0.06, color)
             }
             panel(cx, canopy * 0.933, cw, 0.034, 0.061, lit('#ffe7ac', 1.08))
           }
@@ -378,6 +437,8 @@ export function building(site: Site, lod: number) {
           box(0, canopy + 0.006, 0.146, width * 0.936, 0.093, 0.42, warehouse ? '#992e22' : p.trim)
           box(0, canopy - 0.044, 0.318, width * 0.84, 0.028, 0.056, lit('#ffc573', 1.17))
           if (!lod) {
+            if (family === 'arcade') arcade(g, point, width, canopy, trim)
+            if (family === 'terrace' && h >= 2) awning(g, point, width, canopy, seed % 2 ? copper : '#a84e33')
             // Brackets on the outer side of the shop support a two-sided directory blade.
             const outer = front * Math.sign(site.x - site.block.x)
             const x = outer * w * 0.435
@@ -391,12 +452,12 @@ export function building(site: Site, lod: number) {
             box(-outer * (w * 0.5 - 0.31), 0.296, 0.27, 0.42, 0.066, 0.343, iron)
             for (let k = -1; k <= 1; k++)
               g.rock(
-                ...point(-outer * (w * 0.5 - 0.31) + k * 0.118, 0.36 + 0.113 * rng(), 0.23),
+                ...point(-outer * (w * 0.5 - 0.31) + k * 0.118, 0.36 + 0.113 * detail(), 0.23),
                 0.13,
                 0.21,
                 0.117,
                 k % 2 ? '#5f7a4a' : '#496134',
-                rng(),
+                detail(),
               )
           }
           if (!lod && h > 2) {
@@ -484,7 +545,13 @@ export function building(site: Site, lod: number) {
         g.post(s * (rw / 2 - 0.08), h + 0.113, rd / 2 - 0.08, 0.064, 0.054, 0.125, lit('#ff5730', 2), 5)
       }
     }
-    equipment(g, site, rw, rd, !lod)
+    if (
+      h > 17.6 ||
+      !['office', 'counter', 'branch'].includes(site.use.purpose) ||
+      seed % 4 === 1 ||
+      !crown(g, family, rw, rd, h, front, p.trim)
+    )
+      equipment(g, site, rw, rd, !lod)
   }
   return g.geometry()
 }

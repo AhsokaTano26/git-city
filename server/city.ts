@@ -1,5 +1,14 @@
-import type { DocumentContent, Edit, FileChange, Revision, Snapshot, SourceFile } from '../shared/model.ts'
+import type {
+  DocumentContent,
+  Excerpt,
+  Edit,
+  FileChange,
+  Revision,
+  Snapshot,
+  SourceFile,
+} from '../shared/model.ts'
 import { Timeline, UserError } from './git.ts'
+import { chapters } from './story.ts'
 import type { Project } from './git.ts'
 import { language } from './languages.ts'
 import { document } from './notebooks.ts'
@@ -148,6 +157,7 @@ export class City {
       branches: [...project.branches.keys()],
       shallow: project.shallow,
       commits: timeline.changes.map((c) => c.meta),
+      chapters: chapters(timeline.changes, project.tags),
       canPickDirectory: process.platform === 'darwin',
     }
   }
@@ -304,6 +314,24 @@ export class City {
     const q = search.toLowerCase()
     const files = [...this.timeline.at(index).keys()].filter((p) => p.toLowerCase().includes(q)).sort()
     return { total: files.length, paths: files.slice(offset, offset + 150) }
+  }
+
+  /** Keep the navigation strip small even for near-limit files with many call sites. */
+  async excerpt(index: number, path: string, line: number): Promise<Excerpt> {
+    const hash = this.timeline.at(index).get(path)
+    if (!hash) throw new UserError('该版本中没有这个文件。')
+    if (!Number.isSafeInteger(line) || line < 1) throw new UserError('源码行号无效。')
+    const raw = (await this.project.blobs([hash])).get(hash)
+    if (raw === undefined) throw new UserError('无法读取该版本的文件。')
+    const source: string = document(path, raw).text
+    const rows = source.split(/\r?\n/)
+    if (rows.at(-1) === '') rows.pop()
+    if (line > rows.length) throw new UserError('该行已不在这个文件里。')
+    const offset = Math.max(0, line - 3)
+    return {
+      start: offset + 1,
+      rows: rows.slice(offset, line + 2).map((s) => (s.length > 640 ? s.slice(0, 640) + '…' : s)),
+    }
   }
 
   async source(index: number, path: string): Promise<DocumentContent> {

@@ -2,7 +2,8 @@ import * as T from 'three'
 import type { Connection } from '../../shared/model.ts'
 import { folder } from '../../shared/model.ts'
 import { Batch, mix } from './geometry.ts'
-import { dist2, HALF, PITCH, palette } from './layout.ts'
+import { streetsOf, approach, entrance } from './streets.ts'
+import { dist2, PITCH, palette } from './layout.ts'
 import type { Plan, Point, Site } from './layout.ts'
 
 export interface Layers {
@@ -23,44 +24,14 @@ const nodeId = (x: number, z: number) => x + ',' + z
 
 export function routes(plan: Plan, links: Connection[]): Route[] {
   if (!links.length) return []
-  // Number each junction once. Preserve street insertion order so equally
-  // short routes choose the same bridges at every playback speed.
-  const ids = new Map<string, number>()
-  const corners: Point[] = []
-  const graph: number[][] = []
-  function corner(i: number, j: number) {
-    const key = nodeId(i, j)
-    const old = ids.get(key)
-    if (old !== undefined) return old
-    const index = graph.length
-    ids.set(key, index)
-    graph.push([])
-    corners.push({ x: PITCH * i - HALF, z: PITCH * j - HALF })
-    return index
-  }
-  function connect(a: number, b: number) {
-    if (graph[a].includes(b)) return
-    graph[a].push(b)
-    graph[b].push(a)
-  }
-  for (const { i, j, canal, crossing } of plan.blocks.values()) {
-    if (canal) {
-      if (crossing) connect(corner(i, j), corner(i, j + 1))
-      continue
-    }
-    for (const s of [0, 1]) {
-      connect(corner(i, j + s), corner(i + 1, j + s))
-      connect(corner(i + s, j), corner(i + s, j + 1))
-    }
-  }
-
+  const { graph, corners, frontage } = streetsOf(plan)
   const address = (s: Site) => {
-    const j = s.block.j + Number(s.front === 1)
-    const entry = { x: s.x, z: s.block.z + s.front * HALF }
-    const ends = [corner(s.block.i, j), corner(s.block.i + 1, j)]
+    const { a, b } = frontage(s)
+    const entry = approach(s)
+    const ends = [a, b]
     return {
       style: s.style,
-      door: { x: s.x, z: s.z + s.front * (s.d / 2 + 0.31) },
+      door: entrance(s),
       entry,
       ends,
       offset: ends.map((id) => Math.sqrt(dist2(corners[id], entry))),
